@@ -71,8 +71,11 @@ func main() {
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	// The ingress strips the /van-trip-colorado-2026/api prefix, so the service
 	// sees bare /items paths.
-	mux.HandleFunc("/items", s.handleItems)    // GET (list), POST (create)
-	mux.HandleFunc("/items/", s.handleItemByID) // PATCH, DELETE on /items/{id}
+	mux.HandleFunc("/items", s.handleItems) // GET (list), POST (create)
+	// More specific than /items/, so it wins the exact match and isn't parsed
+	// as an item id by handleItemByID.
+	mux.HandleFunc("/items/reorder", s.handleReorder) // POST: persist a new order
+	mux.HandleFunc("/items/", s.handleItemByID)       // PATCH, DELETE on /items/{id}
 
 	addr := ":" + envOr("PORT", "8080")
 	log.Printf("packing-api listening on %s", addr)
@@ -352,6 +355,73 @@ func (s *server) deleteItem(w http.ResponseWriter, r *http.Request, id int64) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) handleReorder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	s.reorderItems(w, r)
+}
+
+// reorderItems persists a new ordering. The client sends the complete list of
+// live item ids in their desired display order; we rewrite position = index for
+// each in a single transaction so the global ORDER BY position reflects the new
+// order. Ids not present are left untouched (their positions simply sort after,
+// preserving their relative order), and unknown ids are ignored.
+func (s *server) reorderItems(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids are required")
+		return
+	}
+
+	tx, err := s.pool.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reorder failed")
+		log.Printf("reorderItems begin: %v", err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	email := userEmail(r)
+	batch := &pgx.Batch{}
+	for i, id := range body.IDs {
+		batch.Queue(`
+			UPDATE packing_items
+			SET position = $2, updated_by = $3, updated_at = now()
+			WHERE id = $1 AND deleted = FALSE
+		`, id, i, email)
+	}
+	br := tx.SendBatch(r.Context(), batch)
+	for range body.IDs {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			writeError(w, http.StatusInternalServerError, "reorder failed")
+			log.Printf("reorderItems exec: %v", err)
+			return
+		}
+	}
+	if err := br.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "reorder failed")
+		log.Printf("reorderItems close: %v", err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "reorder failed")
+		log.Printf("reorderItems commit: %v", err)
+		return
+	}
+
+	// Return the freshly ordered list so the client can reconcile in one round
+	// trip rather than waiting for the next poll.
+	s.listItems(w, r)
 }
 
 // ---- helpers ----

@@ -30,6 +30,7 @@ bare paths:
 | POST   | `/items`      | Add an item `{category, label}`                    |
 | PATCH  | `/items/{id}` | Update any of `{checked, label, category}`         |
 | DELETE | `/items/{id}` | Soft-delete an item                                |
+| POST   | `/items/reorder` | Persist a new order `{ids: [...]}` (returns the reordered list) |
 | GET    | `/healthz`    | Liveness/readiness (always 200)                    |
 
 Per-item rows + single-item PATCH mean two people editing different items (or

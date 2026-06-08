@@ -73,6 +73,18 @@ func TestItemByIDInvalid(t *testing.T) {
 	}
 }
 
+func TestReorderMethodNotAllowed(t *testing.T) {
+	s := &server{}
+	rec := httptest.NewRecorder()
+	s.handleReorder(rec, httptest.NewRequest(http.MethodGet, "/items/reorder", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /items/reorder, got %d", rec.Code)
+	}
+	if allow := rec.Header().Get("Allow"); !strings.Contains(allow, "POST") {
+		t.Fatalf("Allow header should list POST, got %q", allow)
+	}
+}
+
 func TestItemsMethodNotAllowed(t *testing.T) {
 	s := &server{}
 	rec := httptest.NewRecorder()
