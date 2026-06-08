@@ -1,10 +1,11 @@
-// Command tnwks-packing-api is the tiny write-backend for the Van Trip packing
-// list on the sites platform (sites.tnwks.us/van-trip-colorado-2026/).
+// Command tnwks-packing-api is the tiny write-backend for the Van Trip site on
+// the sites platform (sites.tnwks.us/van-trip-colorado-2026/).
 //
-// The frontend is an otherwise-static Angular SPA; the packing list is the one
-// piece of shared, mutable, multi-user state, so it needs a server + a real
-// store. This service is that server: a handful of JSON endpoints over a single
-// Postgres table.
+// The frontend is an otherwise-static Angular SPA; two pieces of shared, mutable,
+// multi-user state need a server + a real store: the packing list and the to-do
+// (action items) list. Both are the same shape — an ordered, categorized,
+// checkable list — so this service serves them as two instances of one
+// {@link resource} over two Postgres tables, exposed under /items* and /todos*.
 //
 // Auth is NOT handled here. The service is only ever reached through the
 // cluster ingress, which gates the path behind oauth2-proxy (the same Cognito
@@ -17,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -28,7 +30,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Item is one packing-list entry as sent to / received from the client.
+// Item is one list entry as sent to / received from the client. The same shape
+// backs both the packing list and the to-do list.
 type Item struct {
 	ID        int64     `json:"id"`
 	Category  string    `json:"category"`
@@ -41,6 +44,18 @@ type Item struct {
 
 type server struct {
 	pool *pgxpool.Pool
+}
+
+// resource is one ordered, categorized, checkable list backed by a single table.
+// The packing list and the to-do list are two instances of it; everything below
+// is table-agnostic so the two share all logic and differ only in `table`,
+// `path`, and `seed`. `table` and `path` are internal constants (never user
+// input), so interpolating `table` into SQL is safe.
+type resource struct {
+	pool  *pgxpool.Pool
+	table string         // Postgres table, e.g. "packing_items"
+	path  string         // route base, e.g. "/items"
+	seed  []seedCategory // initial contents, loaded once on an empty table
 }
 
 func main() {
@@ -60,22 +75,29 @@ func main() {
 	}
 
 	s := &server{pool: pool}
-	if err := s.migrate(ctx); err != nil {
-		log.Fatalf("migrate: %v", err)
+
+	// The two lists this service backs. Each migrates + seeds its own table.
+	resources := []*resource{
+		{pool: pool, table: "packing_items", path: "/items", seed: packingSeed},
+		{pool: pool, table: "todo_items", path: "/todos", seed: todoSeed},
 	}
-	if err := s.ensureSeed(ctx); err != nil {
-		log.Fatalf("seed: %v", err)
+	for _, rs := range resources {
+		if err := rs.migrate(ctx); err != nil {
+			log.Fatalf("migrate %s: %v", rs.table, err)
+		}
+		if err := rs.ensureSeed(ctx); err != nil {
+			log.Fatalf("seed %s: %v", rs.table, err)
+		}
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	// The ingress strips the /van-trip-colorado-2026/api prefix, so the service
-	// sees bare /items paths.
-	mux.HandleFunc("/items", s.handleItems) // GET (list), POST (create)
-	// More specific than /items/, so it wins the exact match and isn't parsed
-	// as an item id by handleItemByID.
-	mux.HandleFunc("/items/reorder", s.handleReorder) // POST: persist a new order
-	mux.HandleFunc("/items/", s.handleItemByID)       // PATCH, DELETE on /items/{id}
+	// sees bare paths. Each resource registers its own /{base}, /{base}/reorder,
+	// and /{base}/{id} routes.
+	for _, rs := range resources {
+		rs.register(mux)
+	}
 
 	addr := ":" + envOr("PORT", "8080")
 	log.Printf("packing-api listening on %s", addr)
@@ -87,6 +109,15 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("serve: %v", err)
 	}
+}
+
+// register wires this resource's routes onto the mux. The /{base}/reorder route
+// is more specific than /{base}/, so it wins the exact match and isn't parsed as
+// an item id by handleItemByID.
+func (rs *resource) register(mux *http.ServeMux) {
+	mux.HandleFunc(rs.path, rs.handleItems)               // GET (list), POST (create)
+	mux.HandleFunc(rs.path+"/reorder", rs.handleReorder)  // POST: persist a new order
+	mux.HandleFunc(rs.path+"/", rs.handleItemByID)        // PATCH, DELETE on /{base}/{id}
 }
 
 // databaseURL builds a connection string. It prefers a full DATABASE_URL, else
@@ -122,9 +153,9 @@ func waitForDB(ctx context.Context, pool *pgxpool.Pool) error {
 	return lastErr
 }
 
-func (s *server) migrate(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS packing_items (
+func (rs *resource) migrate(ctx context.Context) error {
+	_, err := rs.pool.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE IF NOT EXISTS %[1]s (
 			id          BIGSERIAL PRIMARY KEY,
 			category    TEXT        NOT NULL,
 			label       TEXT        NOT NULL,
@@ -134,44 +165,45 @@ func (s *server) migrate(ctx context.Context) error {
 			updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
 			deleted     BOOLEAN     NOT NULL DEFAULT FALSE
 		);
-		CREATE INDEX IF NOT EXISTS packing_items_live_idx
-			ON packing_items (deleted, position);
-	`)
+		CREATE INDEX IF NOT EXISTS %[1]s_live_idx
+			ON %[1]s (deleted, position);
+	`, rs.table))
 	return err
 }
 
-// ensureSeed loads the Obsidian list once, on a genuinely empty table. We key
+// ensureSeed loads the initial list once, on a genuinely empty table. We key
 // off a row count of zero (including soft-deleted rows) so that a user who
 // deletes every item doesn't get the whole list resurrected on the next pod
 // restart.
-func (s *server) ensureSeed(ctx context.Context) error {
+func (rs *resource) ensureSeed(ctx context.Context) error {
 	var n int
-	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM packing_items`).Scan(&n); err != nil {
+	if err := rs.pool.QueryRow(ctx, fmt.Sprintf(`SELECT count(*) FROM %s`, rs.table)).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
 		return nil
 	}
 
+	insert := fmt.Sprintf(
+		`INSERT INTO %s (category, label, checked, position) VALUES ($1, $2, $3, $4)`,
+		rs.table,
+	)
 	batch := &pgx.Batch{}
 	pos := 0
-	for _, cat := range seedCategories {
-		for _, label := range cat.Items {
-			batch.Queue(
-				`INSERT INTO packing_items (category, label, position) VALUES ($1, $2, $3)`,
-				cat.Category, label, pos,
-			)
+	for _, cat := range rs.seed {
+		for _, it := range cat.Items {
+			batch.Queue(insert, cat.Category, it.Label, it.Done, pos)
 			pos++
 		}
 	}
-	br := s.pool.SendBatch(ctx, batch)
+	br := rs.pool.SendBatch(ctx, batch)
 	defer br.Close()
 	for i := 0; i < batch.Len(); i++ {
 		if _, err := br.Exec(); err != nil {
 			return err
 		}
 	}
-	log.Printf("seeded %d packing items", pos)
+	log.Printf("seeded %d items into %s", pos, rs.table)
 	return nil
 }
 
@@ -183,19 +215,19 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
-func (s *server) handleItems(w http.ResponseWriter, r *http.Request) {
+func (rs *resource) handleItems(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		s.listItems(w, r)
+		rs.listItems(w, r)
 	case http.MethodPost:
-		s.createItem(w, r)
+		rs.createItem(w, r)
 	default:
 		methodNotAllowed(w, http.MethodGet, http.MethodPost)
 	}
 }
 
-func (s *server) handleItemByID(w http.ResponseWriter, r *http.Request) {
-	idStr := strings.TrimPrefix(r.URL.Path, "/items/")
+func (rs *resource) handleItemByID(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, rs.path+"/")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if err != nil || id <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid item id")
@@ -203,9 +235,9 @@ func (s *server) handleItemByID(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodPatch:
-		s.patchItem(w, r, id)
+		rs.patchItem(w, r, id)
 	case http.MethodDelete:
-		s.deleteItem(w, r, id)
+		rs.deleteItem(w, r, id)
 	default:
 		methodNotAllowed(w, http.MethodPatch, http.MethodDelete)
 	}
@@ -214,13 +246,13 @@ func (s *server) handleItemByID(w http.ResponseWriter, r *http.Request) {
 // listItems returns every live item ordered by (position). The client groups by
 // category for display. This endpoint also doubles as the frontend's auth probe
 // (a 200 here is the "you're signed in" signal, exactly like budget.json).
-func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.pool.Query(r.Context(), `
+func (rs *resource) listItems(w http.ResponseWriter, r *http.Request) {
+	rows, err := rs.pool.Query(r.Context(), fmt.Sprintf(`
 		SELECT id, category, label, checked, position, updated_by, updated_at
-		FROM packing_items
+		FROM %s
 		WHERE deleted = FALSE
 		ORDER BY position, id
-	`)
+	`, rs.table))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "query failed")
 		log.Printf("listItems: %v", err)
@@ -246,7 +278,7 @@ func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
-func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
+func (rs *resource) createItem(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Category string `json:"category"`
 		Label    string `json:"label"`
@@ -264,11 +296,11 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 	// New items append to the end of their category. Computing position as
 	// (max+1) keeps the global ordering stable without renumbering siblings.
 	var it Item
-	err := s.pool.QueryRow(r.Context(), `
-		INSERT INTO packing_items (category, label, position, updated_by)
-		VALUES ($1, $2, COALESCE((SELECT max(position) FROM packing_items), 0) + 1, $3)
+	err := rs.pool.QueryRow(r.Context(), fmt.Sprintf(`
+		INSERT INTO %[1]s (category, label, position, updated_by)
+		VALUES ($1, $2, COALESCE((SELECT max(position) FROM %[1]s), 0) + 1, $3)
 		RETURNING id, category, label, checked, position, updated_by, updated_at
-	`, body.Category, body.Label, userEmail(r)).
+	`, rs.table), body.Category, body.Label, userEmail(r)).
 		Scan(&it.ID, &it.Category, &it.Label, &it.Checked, &it.Position, &it.UpdatedBy, &it.UpdatedAt)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "insert failed")
@@ -282,7 +314,7 @@ func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
 // may be present; absent fields are left untouched. Per-field updates are what
 // let two people edit different items (or even the same item's different
 // attributes) without clobbering each other.
-func (s *server) patchItem(w http.ResponseWriter, r *http.Request, id int64) {
+func (rs *resource) patchItem(w http.ResponseWriter, r *http.Request, id int64) {
 	var body struct {
 		Checked  *bool   `json:"checked"`
 		Label    *string `json:"label"`
@@ -314,8 +346,8 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request, id int64) {
 
 	// COALESCE($n, col) keeps the existing value when a field is omitted.
 	var it Item
-	err := s.pool.QueryRow(r.Context(), `
-		UPDATE packing_items SET
+	err := rs.pool.QueryRow(r.Context(), fmt.Sprintf(`
+		UPDATE %s SET
 			checked    = COALESCE($2, checked),
 			label      = COALESCE($3, label),
 			category   = COALESCE($4, category),
@@ -323,7 +355,7 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request, id int64) {
 			updated_at = now()
 		WHERE id = $1 AND deleted = FALSE
 		RETURNING id, category, label, checked, position, updated_by, updated_at
-	`, id, body.Checked, body.Label, body.Category, userEmail(r)).
+	`, rs.table), id, body.Checked, body.Label, body.Category, userEmail(r)).
 		Scan(&it.ID, &it.Category, &it.Label, &it.Checked, &it.Position, &it.UpdatedBy, &it.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusNotFound, "item not found")
@@ -339,12 +371,12 @@ func (s *server) patchItem(w http.ResponseWriter, r *http.Request, id int64) {
 
 // deleteItem soft-deletes so a row's id never gets reused and an accidental
 // delete is recoverable directly in the DB if needed.
-func (s *server) deleteItem(w http.ResponseWriter, r *http.Request, id int64) {
-	tag, err := s.pool.Exec(r.Context(), `
-		UPDATE packing_items
+func (rs *resource) deleteItem(w http.ResponseWriter, r *http.Request, id int64) {
+	tag, err := rs.pool.Exec(r.Context(), fmt.Sprintf(`
+		UPDATE %s
 		SET deleted = TRUE, updated_by = $2, updated_at = now()
 		WHERE id = $1 AND deleted = FALSE
-	`, id, userEmail(r))
+	`, rs.table), id, userEmail(r))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "delete failed")
 		log.Printf("deleteItem: %v", err)
@@ -357,12 +389,12 @@ func (s *server) deleteItem(w http.ResponseWriter, r *http.Request, id int64) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) handleReorder(w http.ResponseWriter, r *http.Request) {
+func (rs *resource) handleReorder(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, http.MethodPost)
 		return
 	}
-	s.reorderItems(w, r)
+	rs.reorderItems(w, r)
 }
 
 // reorderItems persists a new ordering. The client sends the complete list of
@@ -370,7 +402,7 @@ func (s *server) handleReorder(w http.ResponseWriter, r *http.Request) {
 // each in a single transaction so the global ORDER BY position reflects the new
 // order. Ids not present are left untouched (their positions simply sort after,
 // preserving their relative order), and unknown ids are ignored.
-func (s *server) reorderItems(w http.ResponseWriter, r *http.Request) {
+func (rs *resource) reorderItems(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		IDs []int64 `json:"ids"`
 	}
@@ -382,7 +414,7 @@ func (s *server) reorderItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tx, err := s.pool.Begin(r.Context())
+	tx, err := rs.pool.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "reorder failed")
 		log.Printf("reorderItems begin: %v", err)
@@ -391,13 +423,14 @@ func (s *server) reorderItems(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback(r.Context())
 
 	email := userEmail(r)
+	update := fmt.Sprintf(`
+		UPDATE %s
+		SET position = $2, updated_by = $3, updated_at = now()
+		WHERE id = $1 AND deleted = FALSE
+	`, rs.table)
 	batch := &pgx.Batch{}
 	for i, id := range body.IDs {
-		batch.Queue(`
-			UPDATE packing_items
-			SET position = $2, updated_by = $3, updated_at = now()
-			WHERE id = $1 AND deleted = FALSE
-		`, id, i, email)
+		batch.Queue(update, id, i, email)
 	}
 	br := tx.SendBatch(r.Context(), batch)
 	for range body.IDs {
@@ -421,7 +454,7 @@ func (s *server) reorderItems(w http.ResponseWriter, r *http.Request) {
 
 	// Return the freshly ordered list so the client can reconcile in one round
 	// trip rather than waiting for the next poll.
-	s.listItems(w, r)
+	rs.listItems(w, r)
 }
 
 // ---- helpers ----
