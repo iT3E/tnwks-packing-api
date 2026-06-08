@@ -1,11 +1,14 @@
 # tnwks-packing-api
 
-Tiny Go service that backs the **editable, multi-user packing list** on the Van
-Trip page of the sites platform (`sites.tnwks.us/van-trip-colorado-2026/`).
+Tiny Go service that backs the **editable, multi-user lists** on the Van Trip
+page of the sites platform (`sites.tnwks.us/van-trip-colorado-2026/`): the
+**packing list** and the **to-do (action items) list**.
 
-The trip site is an otherwise-static Angular SPA. The packing list is its one
-piece of shared, mutable state, so it needs a server and a real store — this is
-that server: a handful of JSON endpoints over a single Postgres table.
+The trip site is an otherwise-static Angular SPA. These two lists are its
+shared, mutable state, so they need a server and a real store — this is that
+server. Both lists are the same shape (an ordered, categorized, checkable list),
+so the service serves them as two instances of one resource over two Postgres
+tables, exposed under `/items*` and `/todos*`.
 
 ## Auth model
 
@@ -24,24 +27,34 @@ existing `.tnwks.us` session cookie is sent automatically — no CORS, no tokens
 The ingress strips the `/van-trip-colorado-2026/api` prefix, so the service sees
 bare paths:
 
-| Method | Path          | Purpose                                            |
-|--------|---------------|----------------------------------------------------|
-| GET    | `/items`      | List all live items (also the frontend auth probe) |
-| POST   | `/items`      | Add an item `{category, label}`                    |
-| PATCH  | `/items/{id}` | Update any of `{checked, label, category}`         |
-| DELETE | `/items/{id}` | Soft-delete an item                                |
+The packing list and the to-do list share an identical surface — `/items*` for
+packing, `/todos*` for to-dos:
+
+| Method | Path             | Purpose                                            |
+|--------|------------------|----------------------------------------------------|
+| GET    | `/items`         | List all live packing items (also the auth probe)  |
+| POST   | `/items`         | Add a packing item `{category, label}`             |
+| PATCH  | `/items/{id}`    | Update any of `{checked, label, category}`         |
+| DELETE | `/items/{id}`    | Soft-delete a packing item                         |
 | POST   | `/items/reorder` | Persist a new order `{ids: [...]}` (returns the reordered list) |
-| GET    | `/healthz`    | Liveness/readiness (always 200)                    |
+| GET    | `/todos`         | List all live to-do items (also the auth probe)    |
+| POST   | `/todos`         | Add a to-do item `{category, label}`               |
+| PATCH  | `/todos/{id}`    | Update any of `{checked, label, category}`         |
+| DELETE | `/todos/{id}`    | Soft-delete a to-do item                           |
+| POST   | `/todos/reorder` | Persist a new order `{ids: [...]}` (returns the reordered list) |
+| GET    | `/healthz`       | Liveness/readiness (always 200)                    |
 
 Per-item rows + single-item PATCH mean two people editing different items (or
 even different attributes of the same item) never clobber each other.
 
 ## Storage
 
-One table, `packing_items`, auto-migrated on startup. On a genuinely empty
-table the service seeds the initial list from `seed.go` (lifted from the
-Obsidian vault note, minus the "To Purchase Before Trip" section). The seed runs
-once — deleting every item does not resurrect the list on the next restart.
+Two tables, `packing_items` and `todo_items`, both auto-migrated on startup. On
+a genuinely empty table the service seeds the initial list from `seed.go`
+(`packingSeed` and `todoSeed`, lifted from the Obsidian vault notes — the
+packing list minus its "To Purchase Before Trip" section, and the action-items
+list with its "✅ Done" section pre-checked). Each seed runs once — deleting
+every item does not resurrect the list on the next restart.
 
 ## Configuration
 

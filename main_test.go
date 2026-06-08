@@ -41,17 +41,48 @@ func TestEnvOr(t *testing.T) {
 	}
 }
 
-// TestSeedNonEmpty guards against an accidentally emptied seed list shipping.
-func TestSeedNonEmpty(t *testing.T) {
-	total := 0
-	for _, c := range seedCategories {
+// seedTotal counts items across a seed list.
+func seedTotal(seed []seedCategory) int {
+	n := 0
+	for _, c := range seed {
+		n += len(c.Items)
+	}
+	return n
+}
+
+// TestPackingSeedNonEmpty guards against an accidentally emptied seed list shipping.
+func TestPackingSeedNonEmpty(t *testing.T) {
+	for _, c := range packingSeed {
 		if c.Category == "" {
 			t.Errorf("category with empty name")
 		}
-		total += len(c.Items)
 	}
-	if total < 50 {
+	if total := seedTotal(packingSeed); total < 50 {
 		t.Fatalf("expected the full packing list (>=50 items), got %d", total)
+	}
+}
+
+// TestTodoSeedNonEmpty guards the action-items seed and checks the "Done"
+// section is transcribed pre-checked.
+func TestTodoSeedNonEmpty(t *testing.T) {
+	for _, c := range todoSeed {
+		if c.Category == "" {
+			t.Errorf("category with empty name")
+		}
+	}
+	if total := seedTotal(todoSeed); total < 20 {
+		t.Fatalf("expected the full to-do list (>=20 items), got %d", total)
+	}
+	checked := 0
+	for _, c := range todoSeed {
+		for _, it := range c.Items {
+			if it.Done {
+				checked++
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("expected some pre-checked (Done) to-do items, got none")
 	}
 }
 
@@ -65,18 +96,18 @@ func TestHealthz(t *testing.T) {
 }
 
 func TestItemByIDInvalid(t *testing.T) {
-	s := &server{}
+	rs := &resource{path: "/items"}
 	rec := httptest.NewRecorder()
-	s.handleItemByID(rec, httptest.NewRequest(http.MethodPatch, "/items/not-a-number", nil))
+	rs.handleItemByID(rec, httptest.NewRequest(http.MethodPatch, "/items/not-a-number", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for non-numeric id, got %d", rec.Code)
 	}
 }
 
 func TestReorderMethodNotAllowed(t *testing.T) {
-	s := &server{}
+	rs := &resource{path: "/items"}
 	rec := httptest.NewRecorder()
-	s.handleReorder(rec, httptest.NewRequest(http.MethodGet, "/items/reorder", nil))
+	rs.handleReorder(rec, httptest.NewRequest(http.MethodGet, "/items/reorder", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405 for GET /items/reorder, got %d", rec.Code)
 	}
@@ -86,9 +117,9 @@ func TestReorderMethodNotAllowed(t *testing.T) {
 }
 
 func TestItemsMethodNotAllowed(t *testing.T) {
-	s := &server{}
+	rs := &resource{path: "/items"}
 	rec := httptest.NewRecorder()
-	s.handleItems(rec, httptest.NewRequest(http.MethodPut, "/items", nil))
+	rs.handleItems(rec, httptest.NewRequest(http.MethodPut, "/items", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("expected 405, got %d", rec.Code)
 	}
