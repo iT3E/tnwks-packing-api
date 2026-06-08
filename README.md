@@ -1,0 +1,82 @@
+# tnwks-packing-api
+
+Tiny Go service that backs the **editable, multi-user packing list** on the Van
+Trip page of the sites platform (`sites.tnwks.us/van-trip-colorado-2026/`).
+
+The trip site is an otherwise-static Angular SPA. The packing list is its one
+piece of shared, mutable state, so it needs a server and a real store — this is
+that server: a handful of JSON endpoints over a single Postgres table.
+
+## Auth model
+
+This service does **no** authentication of its own. It is only ever reached
+through the cluster ingress, which gates its path
+(`/van-trip-colorado-2026/api/*`) behind oauth2-proxy — the same Cognito session
+that gates the private `budget.json`. By the time a request reaches the service
+it is already authenticated. The service reads the `X-Auth-Request-Email` header
+oauth2-proxy injects only to stamp *who* last changed an item.
+
+Because the API is served same-origin under the project's path, the browser's
+existing `.tnwks.us` session cookie is sent automatically — no CORS, no tokens.
+
+## API
+
+The ingress strips the `/van-trip-colorado-2026/api` prefix, so the service sees
+bare paths:
+
+| Method | Path          | Purpose                                            |
+|--------|---------------|----------------------------------------------------|
+| GET    | `/items`      | List all live items (also the frontend auth probe) |
+| POST   | `/items`      | Add an item `{category, label}`                    |
+| PATCH  | `/items/{id}` | Update any of `{checked, label, category}`         |
+| DELETE | `/items/{id}` | Soft-delete an item                                |
+| GET    | `/healthz`    | Liveness/readiness (always 200)                    |
+
+Per-item rows + single-item PATCH mean two people editing different items (or
+even different attributes of the same item) never clobber each other.
+
+## Storage
+
+One table, `packing_items`, auto-migrated on startup. On a genuinely empty
+table the service seeds the initial list from `seed.go` (lifted from the
+Obsidian vault note, minus the "To Purchase Before Trip" section). The seed runs
+once — deleting every item does not resurrect the list on the next restart.
+
+## Configuration
+
+| Env var             | Default                                        | Notes                                  |
+|---------------------|------------------------------------------------|----------------------------------------|
+| `DATABASE_URL`      | —                                              | Full DSN; overrides the discrete vars  |
+| `POSTGRES_USER`     | `app`                                          | From the CNPG `postgres-app` secret    |
+| `POSTGRES_PASSWORD` | —                                              | From the CNPG `postgres-app` secret    |
+| `POSTGRES_SERVER`   | `postgres-rw.databases.svc.cluster.local`      |                                        |
+| `POSTGRES_PORT`     | `5432`                                          |                                        |
+| `POSTGRES_DB`       | `vantrip`                                       |                                        |
+| `POSTGRES_SSLMODE`  | `prefer`                                        | `disable` for a local dev Postgres     |
+| `PORT`              | `8080`                                          |                                        |
+
+## Local development
+
+```bash
+docker run -d --rm --name pg \
+  -e POSTGRES_PASSWORD=test -e POSTGRES_DB=vantrip \
+  -p 55432:5432 postgres:16-alpine
+
+POSTGRES_USER=postgres POSTGRES_PASSWORD=test \
+POSTGRES_SERVER=localhost POSTGRES_PORT=55432 \
+POSTGRES_DB=vantrip POSTGRES_SSLMODE=disable \
+go run .
+
+curl localhost:8080/items
+```
+
+```bash
+go vet ./... && go test ./...
+```
+
+## Deployment
+
+`main` pushes build `ghcr.io/it3e/tnwks-packing-api:main` (and `:sha-…`) via
+GitHub Actions. The Kubernetes manifests (Deployment, Service, Ingress, and the
+CNPG `vantrip` Database) live in **tnwks-ops** under
+`kubernetes/apps/production/packing-api/`.

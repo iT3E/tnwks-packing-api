@@ -1,0 +1,430 @@
+// Command tnwks-packing-api is the tiny write-backend for the Van Trip packing
+// list on the sites platform (sites.tnwks.us/van-trip-colorado-2026/).
+//
+// The frontend is an otherwise-static Angular SPA; the packing list is the one
+// piece of shared, mutable, multi-user state, so it needs a server + a real
+// store. This service is that server: a handful of JSON endpoints over a single
+// Postgres table.
+//
+// Auth is NOT handled here. The service is only ever reached through the
+// cluster ingress, which gates the path behind oauth2-proxy (the same Cognito
+// session that gates the private budget.json). By the time a request lands here
+// it is already authenticated; we read the X-Auth-Request-Email header that
+// oauth2-proxy injects purely to stamp "who last touched this".
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Item is one packing-list entry as sent to / received from the client.
+type Item struct {
+	ID        int64     `json:"id"`
+	Category  string    `json:"category"`
+	Label     string    `json:"label"`
+	Checked   bool      `json:"checked"`
+	Position  int       `json:"position"`
+	UpdatedBy string    `json:"updatedBy,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
+type server struct {
+	pool *pgxpool.Pool
+}
+
+func main() {
+	ctx := context.Background()
+
+	dsn := databaseURL()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		log.Fatalf("connect postgres: %v", err)
+	}
+	defer pool.Close()
+
+	// Postgres may still be starting (or the pod raced the DB) — retry the
+	// first ping rather than crash-looping the pod on a cold cluster.
+	if err := waitForDB(ctx, pool); err != nil {
+		log.Fatalf("postgres never became ready: %v", err)
+	}
+
+	s := &server{pool: pool}
+	if err := s.migrate(ctx); err != nil {
+		log.Fatalf("migrate: %v", err)
+	}
+	if err := s.ensureSeed(ctx); err != nil {
+		log.Fatalf("seed: %v", err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", s.handleHealthz)
+	// The ingress strips the /van-trip-colorado-2026/api prefix, so the service
+	// sees bare /items paths.
+	mux.HandleFunc("/items", s.handleItems)    // GET (list), POST (create)
+	mux.HandleFunc("/items/", s.handleItemByID) // PATCH, DELETE on /items/{id}
+
+	addr := ":" + envOr("PORT", "8080")
+	log.Printf("packing-api listening on %s", addr)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           logRequests(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Fatalf("serve: %v", err)
+	}
+}
+
+// databaseURL builds a connection string. It prefers a full DATABASE_URL, else
+// assembles one from the discrete POSTGRES_* vars the CNPG-reflected secret
+// exposes (matching how mealie et al. consume it).
+func databaseURL() string {
+	if v := os.Getenv("DATABASE_URL"); v != "" {
+		return v
+	}
+	u := url{
+		user: envOr("POSTGRES_USER", "app"),
+		pass: os.Getenv("POSTGRES_PASSWORD"),
+		host: envOr("POSTGRES_SERVER", "postgres-rw.databases.svc.cluster.local"),
+		port: envOr("POSTGRES_PORT", "5432"),
+		db:   envOr("POSTGRES_DB", "vantrip"),
+	}
+	return u.String()
+}
+
+func waitForDB(ctx context.Context, pool *pgxpool.Pool) error {
+	var lastErr error
+	for i := 0; i < 30; i++ {
+		pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		err := pool.Ping(pingCtx)
+		cancel()
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		log.Printf("waiting for postgres (%d/30): %v", i+1, err)
+		time.Sleep(2 * time.Second)
+	}
+	return lastErr
+}
+
+func (s *server) migrate(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, `
+		CREATE TABLE IF NOT EXISTS packing_items (
+			id          BIGSERIAL PRIMARY KEY,
+			category    TEXT        NOT NULL,
+			label       TEXT        NOT NULL,
+			checked     BOOLEAN     NOT NULL DEFAULT FALSE,
+			position    INTEGER     NOT NULL DEFAULT 0,
+			updated_by  TEXT        NOT NULL DEFAULT '',
+			updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+			deleted     BOOLEAN     NOT NULL DEFAULT FALSE
+		);
+		CREATE INDEX IF NOT EXISTS packing_items_live_idx
+			ON packing_items (deleted, position);
+	`)
+	return err
+}
+
+// ensureSeed loads the Obsidian list once, on a genuinely empty table. We key
+// off a row count of zero (including soft-deleted rows) so that a user who
+// deletes every item doesn't get the whole list resurrected on the next pod
+// restart.
+func (s *server) ensureSeed(ctx context.Context) error {
+	var n int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM packing_items`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+
+	batch := &pgx.Batch{}
+	pos := 0
+	for _, cat := range seedCategories {
+		for _, label := range cat.Items {
+			batch.Queue(
+				`INSERT INTO packing_items (category, label, position) VALUES ($1, $2, $3)`,
+				cat.Category, label, pos,
+			)
+			pos++
+		}
+	}
+	br := s.pool.SendBatch(ctx, batch)
+	defer br.Close()
+	for i := 0; i < batch.Len(); i++ {
+		if _, err := br.Exec(); err != nil {
+			return err
+		}
+	}
+	log.Printf("seeded %d packing items", pos)
+	return nil
+}
+
+// ---- handlers ----
+
+func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
+}
+
+func (s *server) handleItems(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.listItems(w, r)
+	case http.MethodPost:
+		s.createItem(w, r)
+	default:
+		methodNotAllowed(w, http.MethodGet, http.MethodPost)
+	}
+}
+
+func (s *server) handleItemByID(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, "/items/")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid item id")
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		s.patchItem(w, r, id)
+	case http.MethodDelete:
+		s.deleteItem(w, r, id)
+	default:
+		methodNotAllowed(w, http.MethodPatch, http.MethodDelete)
+	}
+}
+
+// listItems returns every live item ordered by (position). The client groups by
+// category for display. This endpoint also doubles as the frontend's auth probe
+// (a 200 here is the "you're signed in" signal, exactly like budget.json).
+func (s *server) listItems(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.pool.Query(r.Context(), `
+		SELECT id, category, label, checked, position, updated_by, updated_at
+		FROM packing_items
+		WHERE deleted = FALSE
+		ORDER BY position, id
+	`)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query failed")
+		log.Printf("listItems: %v", err)
+		return
+	}
+	defer rows.Close()
+
+	items := make([]Item, 0, 128)
+	for rows.Next() {
+		var it Item
+		if err := rows.Scan(&it.ID, &it.Category, &it.Label, &it.Checked, &it.Position, &it.UpdatedBy, &it.UpdatedAt); err != nil {
+			writeError(w, http.StatusInternalServerError, "scan failed")
+			log.Printf("listItems scan: %v", err)
+			return
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		writeError(w, http.StatusInternalServerError, "row iteration failed")
+		log.Printf("listItems rows: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *server) createItem(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Category string `json:"category"`
+		Label    string `json:"label"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Category = strings.TrimSpace(body.Category)
+	body.Label = strings.TrimSpace(body.Label)
+	if body.Category == "" || body.Label == "" {
+		writeError(w, http.StatusBadRequest, "category and label are required")
+		return
+	}
+
+	// New items append to the end of their category. Computing position as
+	// (max+1) keeps the global ordering stable without renumbering siblings.
+	var it Item
+	err := s.pool.QueryRow(r.Context(), `
+		INSERT INTO packing_items (category, label, position, updated_by)
+		VALUES ($1, $2, COALESCE((SELECT max(position) FROM packing_items), 0) + 1, $3)
+		RETURNING id, category, label, checked, position, updated_by, updated_at
+	`, body.Category, body.Label, userEmail(r)).
+		Scan(&it.ID, &it.Category, &it.Label, &it.Checked, &it.Position, &it.UpdatedBy, &it.UpdatedAt)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "insert failed")
+		log.Printf("createItem: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, it)
+}
+
+// patchItem applies a partial update. Any subset of {checked, label, category}
+// may be present; absent fields are left untouched. Per-field updates are what
+// let two people edit different items (or even the same item's different
+// attributes) without clobbering each other.
+func (s *server) patchItem(w http.ResponseWriter, r *http.Request, id int64) {
+	var body struct {
+		Checked  *bool   `json:"checked"`
+		Label    *string `json:"label"`
+		Category *string `json:"category"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Checked == nil && body.Label == nil && body.Category == nil {
+		writeError(w, http.StatusBadRequest, "no updatable fields provided")
+		return
+	}
+	if body.Label != nil {
+		trimmed := strings.TrimSpace(*body.Label)
+		if trimmed == "" {
+			writeError(w, http.StatusBadRequest, "label cannot be empty")
+			return
+		}
+		body.Label = &trimmed
+	}
+	if body.Category != nil {
+		trimmed := strings.TrimSpace(*body.Category)
+		if trimmed == "" {
+			writeError(w, http.StatusBadRequest, "category cannot be empty")
+			return
+		}
+		body.Category = &trimmed
+	}
+
+	// COALESCE($n, col) keeps the existing value when a field is omitted.
+	var it Item
+	err := s.pool.QueryRow(r.Context(), `
+		UPDATE packing_items SET
+			checked    = COALESCE($2, checked),
+			label      = COALESCE($3, label),
+			category   = COALESCE($4, category),
+			updated_by = $5,
+			updated_at = now()
+		WHERE id = $1 AND deleted = FALSE
+		RETURNING id, category, label, checked, position, updated_by, updated_at
+	`, id, body.Checked, body.Label, body.Category, userEmail(r)).
+		Scan(&it.ID, &it.Category, &it.Label, &it.Checked, &it.Position, &it.UpdatedBy, &it.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "item not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "update failed")
+		log.Printf("patchItem: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, it)
+}
+
+// deleteItem soft-deletes so a row's id never gets reused and an accidental
+// delete is recoverable directly in the DB if needed.
+func (s *server) deleteItem(w http.ResponseWriter, r *http.Request, id int64) {
+	tag, err := s.pool.Exec(r.Context(), `
+		UPDATE packing_items
+		SET deleted = TRUE, updated_by = $2, updated_at = now()
+		WHERE id = $1 AND deleted = FALSE
+	`, id, userEmail(r))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		log.Printf("deleteItem: %v", err)
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeError(w, http.StatusNotFound, "item not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ---- helpers ----
+
+// userEmail reads the identity oauth2-proxy forwards. Empty when running
+// locally without the proxy; that's fine — it's only a provenance stamp.
+func userEmail(r *http.Request) string {
+	return r.Header.Get("X-Auth-Request-Email")
+}
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("writeJSON: %v", err)
+	}
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func methodNotAllowed(w http.ResponseWriter, allowed ...string) {
+	w.Header().Set("Allow", strings.Join(allowed, ", "))
+	writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+}
+
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		// Skip health-check noise.
+		if r.URL.Path != "/healthz" {
+			log.Printf("%s %s %s", r.Method, r.URL.Path, time.Since(start).Round(time.Millisecond))
+		}
+	})
+}
+
+// url assembles a libpq connection string with proper escaping for the
+// password (which can contain URL-unsafe characters from the CNPG secret).
+type url struct {
+	user, pass, host, port, db string
+}
+
+func (u url) String() string {
+	// key/value DSN avoids having to percent-encode the password.
+	var b strings.Builder
+	b.WriteString("host=" + u.host)
+	b.WriteString(" port=" + u.port)
+	b.WriteString(" user=" + u.user)
+	if u.pass != "" {
+		b.WriteString(" password=" + u.pass)
+	}
+	b.WriteString(" dbname=" + u.db)
+	// CNPG's default pg_hba serves TLS; `prefer` negotiates SSL when offered
+	// and falls back to plaintext for a local dev Postgres that has none.
+	b.WriteString(" sslmode=" + envOr("POSTGRES_SSLMODE", "prefer"))
+	return b.String()
+}
