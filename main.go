@@ -42,6 +42,19 @@ type Item struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
+// Category is one section. Sections used to be implicit — derived from the
+// distinct `category` strings on the items — but an empty section (created or
+// emptied) has no item to derive from, so sections are now first-class rows.
+// Items are still keyed to a section by name (Item.Category == Category.Name),
+// so renaming a section bulk-renames its items in the same transaction.
+type Category struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Position  int       `json:"position"`
+	UpdatedBy string    `json:"updatedBy,omitempty"`
+	UpdatedAt time.Time `json:"updatedAt"`
+}
+
 type server struct {
 	pool *pgxpool.Pool
 }
@@ -88,6 +101,11 @@ func main() {
 		if err := rs.ensureSeed(ctx); err != nil {
 			log.Fatalf("seed %s: %v", rs.table, err)
 		}
+		// Backfill section rows from whatever distinct item categories exist
+		// (the seeded sections on first rollout, or the live set thereafter).
+		if err := rs.ensureCategories(ctx); err != nil {
+			log.Fatalf("ensure categories %s: %v", rs.table, err)
+		}
 	}
 
 	mux := http.NewServeMux()
@@ -111,13 +129,20 @@ func main() {
 	}
 }
 
-// register wires this resource's routes onto the mux. The /{base}/reorder route
-// is more specific than /{base}/, so it wins the exact match and isn't parsed as
-// an item id by handleItemByID.
+// register wires this resource's routes onto the mux. More specific paths
+// (/reorder, /categories…) are registered too; ServeMux longest-prefix matching
+// means they win over /{base}/ and aren't parsed as item ids by handleItemByID.
 func (rs *resource) register(mux *http.ServeMux) {
-	mux.HandleFunc(rs.path, rs.handleItems)               // GET (list), POST (create)
-	mux.HandleFunc(rs.path+"/reorder", rs.handleReorder)  // POST: persist a new order
-	mux.HandleFunc(rs.path+"/", rs.handleItemByID)        // PATCH, DELETE on /{base}/{id}
+	mux.HandleFunc(rs.path, rs.handleItems)              // GET (list), POST (create item)
+	mux.HandleFunc(rs.path+"/reorder", rs.handleReorder) // POST: persist a new item order
+
+	// Sections. The exact /categories and /categories/reorder paths beat the
+	// /categories/ prefix, which in turn beats the bare /{base}/ item route.
+	mux.HandleFunc(rs.path+"/categories", rs.handleCategories)               // GET? no — POST (create)
+	mux.HandleFunc(rs.path+"/categories/reorder", rs.handleCategoryReorder)  // POST: persist section order
+	mux.HandleFunc(rs.path+"/categories/", rs.handleCategoryByID)            // PATCH, DELETE on /categories/{id}
+
+	mux.HandleFunc(rs.path+"/", rs.handleItemByID) // PATCH, DELETE on /{base}/{id}
 }
 
 // databaseURL builds a connection string. It prefers a full DATABASE_URL, else
@@ -167,7 +192,42 @@ func (rs *resource) migrate(ctx context.Context) error {
 		);
 		CREATE INDEX IF NOT EXISTS %[1]s_live_idx
 			ON %[1]s (deleted, position);
+
+		CREATE TABLE IF NOT EXISTS %[1]s_categories (
+			id          BIGSERIAL PRIMARY KEY,
+			name        TEXT        NOT NULL,
+			position    INTEGER     NOT NULL DEFAULT 0,
+			updated_by  TEXT        NOT NULL DEFAULT '',
+			updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+			deleted     BOOLEAN     NOT NULL DEFAULT FALSE
+		);
+		CREATE INDEX IF NOT EXISTS %[1]s_categories_live_idx
+			ON %[1]s_categories (deleted, position);
 	`, rs.table))
+	return err
+}
+
+// catTable is the section table name for this resource, e.g.
+// "packing_items_categories".
+func (rs *resource) catTable() string { return rs.table + "_categories" }
+
+// ensureCategories backfills section rows from the distinct live item
+// categories that don't yet have one, ordered by where those items sit. It is
+// idempotent: only categories with no live row are inserted, so it can run on
+// every startup (turning the seeded sections into real rows on first rollout,
+// and a no-op thereafter). It never resurrects a section the user deleted while
+// items in it remain — but a DELETE of a section soft-deletes its items too, so
+// that pairing holds.
+func (rs *resource) ensureCategories(ctx context.Context) error {
+	_, err := rs.pool.Exec(ctx, fmt.Sprintf(`
+		INSERT INTO %[2]s (name, position)
+		SELECT category, MIN(position)
+		FROM %[1]s
+		WHERE deleted = FALSE
+		  AND category NOT IN (SELECT name FROM %[2]s WHERE deleted = FALSE)
+		GROUP BY category
+		ORDER BY MIN(position)
+	`, rs.table, rs.catTable()))
 	return err
 }
 
@@ -218,7 +278,7 @@ func (s *server) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (rs *resource) handleItems(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		rs.listItems(w, r)
+		rs.listAll(w, r)
 	case http.MethodPost:
 		rs.createItem(w, r)
 	default:
@@ -243,20 +303,36 @@ func (rs *resource) handleItemByID(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// listItems returns every live item ordered by (position). The client groups by
-// category for display. This endpoint also doubles as the frontend's auth probe
-// (a 200 here is the "you're signed in" signal, exactly like budget.json).
-func (rs *resource) listItems(w http.ResponseWriter, r *http.Request) {
-	rows, err := rs.pool.Query(r.Context(), fmt.Sprintf(`
+// listAll returns every live item and every live section, both ordered by
+// (position). The client groups items under sections by name for display. This
+// endpoint also doubles as the frontend's auth probe (a 200 here is the "you're
+// signed in" signal, exactly like budget.json). Every mutating handler ends by
+// calling this so the client reconciles the whole list in one round trip.
+func (rs *resource) listAll(w http.ResponseWriter, r *http.Request) {
+	items, err := rs.queryItems(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query failed")
+		log.Printf("listAll items: %v", err)
+		return
+	}
+	categories, err := rs.queryCategories(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "query failed")
+		log.Printf("listAll categories: %v", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "categories": categories})
+}
+
+func (rs *resource) queryItems(ctx context.Context) ([]Item, error) {
+	rows, err := rs.pool.Query(ctx, fmt.Sprintf(`
 		SELECT id, category, label, checked, position, updated_by, updated_at
 		FROM %s
 		WHERE deleted = FALSE
 		ORDER BY position, id
 	`, rs.table))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "query failed")
-		log.Printf("listItems: %v", err)
-		return
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -264,18 +340,34 @@ func (rs *resource) listItems(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var it Item
 		if err := rows.Scan(&it.ID, &it.Category, &it.Label, &it.Checked, &it.Position, &it.UpdatedBy, &it.UpdatedAt); err != nil {
-			writeError(w, http.StatusInternalServerError, "scan failed")
-			log.Printf("listItems scan: %v", err)
-			return
+			return nil, err
 		}
 		items = append(items, it)
 	}
-	if err := rows.Err(); err != nil {
-		writeError(w, http.StatusInternalServerError, "row iteration failed")
-		log.Printf("listItems rows: %v", err)
-		return
+	return items, rows.Err()
+}
+
+func (rs *resource) queryCategories(ctx context.Context) ([]Category, error) {
+	rows, err := rs.pool.Query(ctx, fmt.Sprintf(`
+		SELECT id, name, position, updated_by, updated_at
+		FROM %s
+		WHERE deleted = FALSE
+		ORDER BY position, id
+	`, rs.catTable()))
+	if err != nil {
+		return nil, err
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	defer rows.Close()
+
+	cats := make([]Category, 0, 32)
+	for rows.Next() {
+		var c Category
+		if err := rows.Scan(&c.ID, &c.Name, &c.Position, &c.UpdatedBy, &c.UpdatedAt); err != nil {
+			return nil, err
+		}
+		cats = append(cats, c)
+	}
+	return cats, rows.Err()
 }
 
 func (rs *resource) createItem(w http.ResponseWriter, r *http.Request) {
@@ -454,7 +546,264 @@ func (rs *resource) reorderItems(w http.ResponseWriter, r *http.Request) {
 
 	// Return the freshly ordered list so the client can reconcile in one round
 	// trip rather than waiting for the next poll.
-	rs.listItems(w, r)
+	rs.listAll(w, r)
+}
+
+// ---- category handlers ----
+
+func (rs *resource) handleCategories(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	rs.createCategory(w, r)
+}
+
+func (rs *resource) handleCategoryByID(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, rs.path+"/categories/")
+	id, err := strconv.ParseInt(idStr, 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid category id")
+		return
+	}
+	switch r.Method {
+	case http.MethodPatch:
+		rs.renameCategory(w, r, id)
+	case http.MethodDelete:
+		rs.deleteCategory(w, r, id)
+	default:
+		methodNotAllowed(w, http.MethodPatch, http.MethodDelete)
+	}
+}
+
+func (rs *resource) handleCategoryReorder(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, http.MethodPost)
+		return
+	}
+	rs.reorderCategories(w, r)
+}
+
+// createCategory appends a new (empty) section. A section is just a name; items
+// join it by carrying the same category string. Duplicate live names are
+// rejected so two sections can't disagree about which items they hold.
+func (rs *resource) createCategory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	var exists bool
+	if err := rs.pool.QueryRow(r.Context(), fmt.Sprintf(
+		`SELECT EXISTS (SELECT 1 FROM %s WHERE name = $1 AND deleted = FALSE)`, rs.catTable(),
+	), body.Name).Scan(&exists); err != nil {
+		writeError(w, http.StatusInternalServerError, "insert failed")
+		log.Printf("createCategory exists: %v", err)
+		return
+	}
+	if exists {
+		writeError(w, http.StatusConflict, "a section with that name already exists")
+		return
+	}
+
+	if _, err := rs.pool.Exec(r.Context(), fmt.Sprintf(`
+		INSERT INTO %[1]s (name, position, updated_by)
+		VALUES ($1, COALESCE((SELECT max(position) FROM %[1]s), 0) + 1, $2)
+	`, rs.catTable()), body.Name, userEmail(r)); err != nil {
+		writeError(w, http.StatusInternalServerError, "insert failed")
+		log.Printf("createCategory: %v", err)
+		return
+	}
+	rs.listAll(w, r)
+}
+
+// renameCategory renames a section and, in the same transaction, bulk-renames
+// every live item that pointed at the old name — so items follow their section
+// and the name-keyed join stays consistent.
+func (rs *resource) renameCategory(w http.ResponseWriter, r *http.Request, id int64) {
+	var body struct {
+		Name string `json:"name"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	if body.Name == "" {
+		writeError(w, http.StatusBadRequest, "name is required")
+		return
+	}
+
+	tx, err := rs.pool.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "rename failed")
+		log.Printf("renameCategory begin: %v", err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	// Look up the current name (and lock the row) so we know what to rebind the
+	// items from.
+	var oldName string
+	err = tx.QueryRow(r.Context(), fmt.Sprintf(
+		`SELECT name FROM %s WHERE id = $1 AND deleted = FALSE FOR UPDATE`, rs.catTable(),
+	), id).Scan(&oldName)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "section not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "rename failed")
+		log.Printf("renameCategory lookup: %v", err)
+		return
+	}
+	if body.Name == oldName {
+		// No-op rename; return current state without touching rows.
+		rs.listAll(w, r)
+		return
+	}
+
+	// Reject a collision with another live section.
+	var clash bool
+	if err := tx.QueryRow(r.Context(), fmt.Sprintf(
+		`SELECT EXISTS (SELECT 1 FROM %s WHERE name = $1 AND deleted = FALSE AND id <> $2)`, rs.catTable(),
+	), body.Name, id).Scan(&clash); err != nil {
+		writeError(w, http.StatusInternalServerError, "rename failed")
+		log.Printf("renameCategory clash: %v", err)
+		return
+	}
+	if clash {
+		writeError(w, http.StatusConflict, "a section with that name already exists")
+		return
+	}
+
+	email := userEmail(r)
+	if _, err := tx.Exec(r.Context(), fmt.Sprintf(`
+		UPDATE %s SET name = $2, updated_by = $3, updated_at = now() WHERE id = $1
+	`, rs.catTable()), id, body.Name, email); err != nil {
+		writeError(w, http.StatusInternalServerError, "rename failed")
+		log.Printf("renameCategory update cat: %v", err)
+		return
+	}
+	if _, err := tx.Exec(r.Context(), fmt.Sprintf(`
+		UPDATE %s SET category = $2, updated_by = $3, updated_at = now()
+		WHERE category = $1 AND deleted = FALSE
+	`, rs.table), oldName, body.Name, email); err != nil {
+		writeError(w, http.StatusInternalServerError, "rename failed")
+		log.Printf("renameCategory update items: %v", err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "rename failed")
+		log.Printf("renameCategory commit: %v", err)
+		return
+	}
+	rs.listAll(w, r)
+}
+
+// deleteCategory soft-deletes a section and, in the same transaction, every live
+// item in it. Deleting a whole section is a deliberate destructive act (the
+// frontend gates it behind a drag-to-trash gesture); taking the items with it
+// keeps the name-keyed model consistent and prevents ensureCategories from
+// resurrecting the section on the next restart from orphaned items.
+func (rs *resource) deleteCategory(w http.ResponseWriter, r *http.Request, id int64) {
+	tx, err := rs.pool.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		log.Printf("deleteCategory begin: %v", err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	email := userEmail(r)
+	var name string
+	err = tx.QueryRow(r.Context(), fmt.Sprintf(`
+		UPDATE %s SET deleted = TRUE, updated_by = $2, updated_at = now()
+		WHERE id = $1 AND deleted = FALSE
+		RETURNING name
+	`, rs.catTable()), id, email).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		writeError(w, http.StatusNotFound, "section not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		log.Printf("deleteCategory cat: %v", err)
+		return
+	}
+	if _, err := tx.Exec(r.Context(), fmt.Sprintf(`
+		UPDATE %s SET deleted = TRUE, updated_by = $2, updated_at = now()
+		WHERE category = $1 AND deleted = FALSE
+	`, rs.table), name, email); err != nil {
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		log.Printf("deleteCategory items: %v", err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "delete failed")
+		log.Printf("deleteCategory commit: %v", err)
+		return
+	}
+	rs.listAll(w, r)
+}
+
+// reorderCategories persists a new section order, mirroring reorderItems:
+// position = index across the supplied ids, in one transaction.
+func (rs *resource) reorderCategories(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs []int64 `json:"ids"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.IDs) == 0 {
+		writeError(w, http.StatusBadRequest, "ids are required")
+		return
+	}
+
+	tx, err := rs.pool.Begin(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reorder failed")
+		log.Printf("reorderCategories begin: %v", err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+
+	email := userEmail(r)
+	update := fmt.Sprintf(`
+		UPDATE %s SET position = $2, updated_by = $3, updated_at = now()
+		WHERE id = $1 AND deleted = FALSE
+	`, rs.catTable())
+	batch := &pgx.Batch{}
+	for i, id := range body.IDs {
+		batch.Queue(update, id, i, email)
+	}
+	br := tx.SendBatch(r.Context(), batch)
+	for range body.IDs {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			writeError(w, http.StatusInternalServerError, "reorder failed")
+			log.Printf("reorderCategories exec: %v", err)
+			return
+		}
+	}
+	if err := br.Close(); err != nil {
+		writeError(w, http.StatusInternalServerError, "reorder failed")
+		log.Printf("reorderCategories close: %v", err)
+		return
+	}
+	if err := tx.Commit(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, "reorder failed")
+		log.Printf("reorderCategories commit: %v", err)
+		return
+	}
+	rs.listAll(w, r)
 }
 
 // ---- helpers ----

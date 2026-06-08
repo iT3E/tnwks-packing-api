@@ -44,17 +44,39 @@ packing, `/todos*` for to-dos:
 | POST   | `/todos/reorder` | Persist a new order `{ids: [...]}` (returns the reordered list) |
 | GET    | `/healthz`       | Liveness/readiness (always 200)                    |
 
-Per-item rows + single-item PATCH mean two people editing different items (or
-even different attributes of the same item) never clobber each other.
+A list response is `{items: [...], categories: [...]}` — the items plus the
+ordered **sections**. Per-item rows + single-item PATCH mean two people editing
+different items (or even different attributes of the same item) never clobber
+each other.
+
+### Sections (categories)
+
+Sections used to be implicit — derived from the distinct `category` strings on
+the items — but an empty or newly-created section has no item to derive from, so
+sections are first-class rows. Items are keyed to a section **by name**
+(`item.category == category.name`). The same `/items*` and `/todos*` shape
+applies:
+
+| Method | Path                       | Purpose                                                       |
+|--------|----------------------------|---------------------------------------------------------------|
+| POST   | `/{base}/categories`         | Create an (empty) section `{name}` — `409` on duplicate name |
+| PATCH  | `/{base}/categories/{id}`    | Rename `{name}` — bulk-renames the section's items in one tx  |
+| DELETE | `/{base}/categories/{id}`    | Soft-delete the section **and all its items** in one tx       |
+| POST   | `/{base}/categories/reorder` | Persist a new section order `{ids: [...]}`                    |
+
+Every category endpoint returns the full `{items, categories}` payload so the
+client reconciles in one round trip (like `/{base}/reorder`).
 
 ## Storage
 
-Two tables, `packing_items` and `todo_items`, both auto-migrated on startup. On
-a genuinely empty table the service seeds the initial list from `seed.go`
-(`packingSeed` and `todoSeed`, lifted from the Obsidian vault notes — the
-packing list minus its "To Purchase Before Trip" section, and the action-items
-list with its "✅ Done" section pre-checked). Each seed runs once — deleting
-every item does not resurrect the list on the next restart.
+Four tables, auto-migrated on startup: `packing_items` + `todo_items` and their
+`*_categories` siblings. On a genuinely empty item table the service seeds the
+initial list from `seed.go` (`packingSeed` and `todoSeed`, lifted from the
+Obsidian vault notes — the packing list minus its "To Purchase Before Trip"
+section, and the action-items list with its "✅ Done" section pre-checked). The
+seed runs once. On every startup `ensureCategories` idempotently backfills a
+section row for any distinct live item category that lacks one, so the seeded
+sections become real, editable rows on first rollout.
 
 ## Configuration
 

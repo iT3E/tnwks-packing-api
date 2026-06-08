@@ -127,3 +127,40 @@ func TestItemsMethodNotAllowed(t *testing.T) {
 		t.Fatalf("Allow header should list GET, got %q", allow)
 	}
 }
+
+func TestCatTable(t *testing.T) {
+	rs := &resource{table: "todo_items"}
+	if got := rs.catTable(); got != "todo_items_categories" {
+		t.Fatalf("catTable = %q", got)
+	}
+}
+
+func TestCategoryByIDInvalid(t *testing.T) {
+	rs := &resource{path: "/todos"}
+	rec := httptest.NewRecorder()
+	rs.handleCategoryByID(rec, httptest.NewRequest(http.MethodPatch, "/todos/categories/not-a-number", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-numeric category id, got %d", rec.Code)
+	}
+}
+
+func TestCategoriesMethodNotAllowed(t *testing.T) {
+	rs := &resource{path: "/todos"}
+	rec := httptest.NewRecorder()
+	rs.handleCategories(rec, httptest.NewRequest(http.MethodGet, "/todos/categories", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /todos/categories, got %d", rec.Code)
+	}
+	if allow := rec.Header().Get("Allow"); !strings.Contains(allow, "POST") {
+		t.Fatalf("Allow header should list POST, got %q", allow)
+	}
+}
+
+func TestCategoryReorderMethodNotAllowed(t *testing.T) {
+	rs := &resource{path: "/todos"}
+	rec := httptest.NewRecorder()
+	rs.handleCategoryReorder(rec, httptest.NewRequest(http.MethodGet, "/todos/categories/reorder", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /todos/categories/reorder, got %d", rec.Code)
+	}
+}
