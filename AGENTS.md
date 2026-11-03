@@ -1,8 +1,9 @@
 # AGENTS.md
 
-How to work in this repo. It follows the app-repo standard in tnwks-ops
-(`docs/development/app-repos.md`); tnwks-ops is the reference for anything
-not covered here.
+How to work in this repo. It follows the app-repo standard in
+[iT3E/app-template](https://github.com/iT3E/app-template), which manages
+most of the repo setup (`.copier-answers.yml` lists the release); tnwks-ops
+is the reference for anything not covered there.
 
 ## What this is
 
@@ -15,9 +16,9 @@ secrets and database live there, not here.
 
 - Every change goes through a PR, squash-merged. Never push to `main`.
   GitHub Free has no rulesets on private repos, so nothing enforces this
-  except you: merge with `gh-merge-safe.sh <pr> iT3E/tnwks-packing-api`,
-  which refuses unless every check passed. Renovate merges its own PRs only
-  when every check is green (`ignoreTests: false`).
+  except you: merge with `gh-merge-safe.sh <pr> iT3E/<this repo>`, which
+  refuses unless every check passed. Renovate merges its own PRs only when
+  every check is green (`ignoreTests: false`).
 - Install the hooks once per clone: `task precommit:init`.
 - Add a Changie fragment (`changie new`, under `.changes/unreleased/`) or
   label the PR `skip-changelog` (docs, CI-only, chores). Merging fragments
@@ -28,9 +29,15 @@ secrets and database live there, not here.
   `:sha-<short>` on a release tag. tnwks-ops pins `:main`, so don't rename
   or drop tags without changing tnwks-ops first.
 - Checks: `build.yaml` (gofmt, go vet, golangci-lint on new issues, `go test
-  -race`, Docker build), `privacy`, `betterleaks`, `changelog`, `actionlint`
-  (workflow changes only), and the labeler. Locally: `task test`,
+  -race`, the Docker build), `privacy`, `betterleaks`, `changelog`,
+  `actionlint` (workflow changes only), and the labeler. Locally: `task test`,
   `task lint`.
+- The workflows are thin callers of app-template's reusable workflows, and
+  the files listed in app-template's README are managed by Copier. Change
+  them in the template; a template release reaches this repo as a
+  `copier update` PR (Renovate, label `renovate/template`, or
+  `task template:update`). A local edit to a managed file survives
+  updates, but keep those rare.
 
 ## Privacy
 

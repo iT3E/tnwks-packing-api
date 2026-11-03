@@ -1,32 +1,23 @@
 ---
 name: "Actionlint"
 
-# Lints the workflows (actionlint, with shellcheck on run: blocks). Runs only
-# when a PR touches them, so most PRs never spend minutes on it.
+# Managed by Copier from https://github.com/iT3E/app-template (see
+# .copier-answers.yml). The logic is in the reusable workflow it calls;
+# change that in the template, and a template release reaches this repo as
+# a `copier update` PR. The @<sha> pin is that release.
+#
+# actionlint (with shellcheck) on the workflows, only when a PR touches them.
 on:
   pull_request:
     paths:
       - ".github/workflows/**"
       - ".github/actionlint.yaml"
 
-permissions:
-  contents: read
-
-env:
-  # renovate: datasource=github-releases depName=rhysd/actionlint
-  ACTIONLINT_VERSION: "v1.7.12"
+permissions: {}
 
 jobs:
   actionlint:
     name: actionlint
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: actionlint
-        run: |
-          docker run --rm -v "$PWD":/repo -w /repo \
-            "rhysd/actionlint:${ACTIONLINT_VERSION#v}" -color
+    permissions:
+      contents: read
+    uses: iT3E/app-template/.github/workflows/actionlint.yaml@2f371f27672ba1f0b9b301e1d82b68742dd223a8 # v0.1.0
