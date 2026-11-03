@@ -1,0 +1,49 @@
+---
+name: "Changelog"
+
+# Every PR adds a Changie fragment (`changie new`), unless it is labeled
+# skip-changelog or comes from a dependency bot. Same check as tnwks-ops.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions: {}
+
+env:
+  # renovate: datasource=github-releases depName=miniscruff/changie
+  CHANGIE_VERSION: "v1.26.0"
+
+jobs:
+  changelog:
+    name: "changelog"
+    if: >-
+      !contains(github.event.pull_request.labels.*.name, 'skip-changelog') &&
+      github.event.pull_request.user.login != 'renovate[bot]' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fragment present
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          added="$(git diff --name-only --diff-filter=A "$BASE_SHA"...HEAD -- '.changes/unreleased/*.yaml')"
+          if [ -z "$added" ]; then
+            echo "::error::No Changie fragment. Run 'changie new' and commit the file under .changes/unreleased/, or label the PR skip-changelog."
+            exit 1
+          fi
+          echo "Fragments:"; echo "$added"
+
+      - name: Fragments are valid
+        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
+        with:
+          version: ${{ env.CHANGIE_VERSION }}
+          args: batch auto --dry-run

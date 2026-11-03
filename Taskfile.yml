@@ -1,0 +1,52 @@
+---
+version: "3"
+
+# Same task names as tnwks-ops where they overlap (precommit:*, privacy:*).
+
+tasks:
+  default:
+    cmds:
+      - task --list
+
+  precommit:init:
+    desc: Install the git hooks (pre-commit and commit-msg) in this clone
+    cmds:
+      - bin/install-hooks
+
+  precommit:run:
+    desc: Run every hook on every file
+    cmds:
+      - pre-commit run --all-files
+
+  privacy:check:
+    desc: Check tracked files and paths against the privacy denylist
+    cmds:
+      - bin/privacy-check {{.CLI_ARGS}}
+
+  privacy:sync:
+    desc: Copy the denylist from a tnwks-ops checkout into this repo's PRIVACY_TERMS Actions secret
+    vars:
+      OPS: '{{.TNWKS_OPS_DIR | default "../tnwks-ops"}}'
+    dir: "{{.OPS}}"
+    cmds:
+      - sops -d --extract '["terms"]' .github/privacy-terms.sops.yaml | gh secret set PRIVACY_TERMS --repo iT3E/tnwks-packing-api
+
+  changelog:new:
+    desc: Add a Changie fragment for this PR (needs changie, brew install changie)
+    cmds:
+      - changie new
+
+  test:
+    desc: go vet and go test (what CI's lint and test jobs run, minus golangci-lint)
+    cmds:
+      - test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
+      - go vet ./...
+      - go test ./...
+
+  lint:
+    desc: golangci-lint with .golangci.yml, in Docker (no local install needed)
+    vars:
+      # renovate: datasource=github-releases depName=golangci/golangci-lint
+      GOLANGCI_LINT_VERSION: v2.15.0
+    cmds:
+      - docker run --rm -v "{{.ROOT_DIR}}:/src" -w /src golangci/golangci-lint:{{.GOLANGCI_LINT_VERSION}} golangci-lint run ./...

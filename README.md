@@ -113,6 +113,23 @@ go vet ./... && go test ./...
 ## Deployment
 
 `main` pushes build `ghcr.io/it3e/tnwks-packing-api:main` (and `:sha-…`) via
-GitHub Actions. The Kubernetes manifests (Deployment, Service, Ingress, and the
+GitHub Actions; a release tag `vX.Y.Z` also pushes `:X.Y.Z`. The Kubernetes manifests (Deployment, Service, Ingress, and the
 CNPG `vantrip` Database) live in **tnwks-ops** under
 `kubernetes/apps/production/packing-api/`.
+
+## Workflow
+
+This repo follows the app-repo standard in tnwks-ops
+(`docs/development/app-repos.md`); `AGENTS.md` has the short version.
+
+- Changes go through PRs, never straight to `main`. Merge only when every
+  check is green (`gh-merge-safe.sh <pr> iT3E/tnwks-packing-api`).
+- `task precommit:init` installs the hooks: betterleaks, the privacy
+  denylist (staged files, git identity, commit message) and gofmt.
+- Each PR adds a Changie fragment (`changie new`) or carries the
+  `skip-changelog` label. Merging fragments cuts a release (`vX.Y.Z` tag,
+  GitHub Release, image `:X.Y.Z`).
+- Renovate keeps Go modules, the Dockerfile's base images (pinned by
+  digest), Actions and hooks current. Patch, digest and non-0.x minor
+  updates merge themselves once CI is green; majors wait for review on the
+  Renovate Dashboard issue.
