@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.2.0 - 2026-11-03
+
+### Changed
+
+* CI and the repo setup now come from iT3E/app-template v0.1.0: the workflows are thin callers of its reusable workflows, and Copier manages the shared files (.copier-answers.yml). Same checks and image tags as before; Renovate gets template updates as their own PRs.
+
 ## v0.1.0 - 2026-11-03
 
 ### Changed
