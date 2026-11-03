@@ -1,7 +1,8 @@
 ---
 version: "3"
 
-# Same task names as tnwks-ops where they overlap (precommit:*, privacy:*).
+# Managed by Copier from https://github.com/iT3E/app-template. Same task
+# names as tnwks-ops where they overlap (precommit:*, privacy:*).
 
 tasks:
   default:
@@ -36,8 +37,12 @@ tasks:
     cmds:
       - changie new
 
+  template:update:
+    desc: Update the Copier-managed files to the latest app-template release (task template:update -- --vcs-ref vX.Y.Z for another)
+    cmds:
+      - copier update --skip-answered --defaults {{.CLI_ARGS}}
   test:
-    desc: go vet and go test (what CI's lint and test jobs run, minus golangci-lint)
+    desc: gofmt, go vet and go test (what CI's go jobs run, minus golangci-lint)
     cmds:
       - test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
       - go vet ./...

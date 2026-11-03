@@ -1,6 +1,12 @@
 ---
 name: "Meta Sync labels"
 
+# Managed by Copier from https://github.com/iT3E/app-template (see
+# .copier-answers.yml). The logic is in the reusable workflow it calls;
+# change that in the template, and a template release reaches this repo as
+# a `copier update` PR. The @<sha> pin is that release.
+#
+# The repo's labels follow .github/labels.yaml; others are deleted.
 on:
   workflow_dispatch:
   push:
@@ -11,22 +17,8 @@ permissions: {}
 
 jobs:
   labels:
-    name: Sync Labels
-    runs-on: ubuntu-latest
-    # Creating, editing and deleting labels needs issues: write; the default
-    # read-only token failed every sync with a 403.
+    name: sync-labels
     permissions:
       contents: read
       issues: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Sync Labels
-        uses: EndBug/label-sync@52074158190acb45f3077f9099fea818aa43f97a # v2.3.3
-        with:
-          config-file: .github/labels.yaml
-          token: "${{ secrets.GITHUB_TOKEN }}"
-          delete-other-labels: true
+    uses: iT3E/app-template/.github/workflows/sync-labels.yaml@2f371f27672ba1f0b9b301e1d82b68742dd223a8 # v0.1.0

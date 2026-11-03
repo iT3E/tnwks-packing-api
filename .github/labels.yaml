@@ -5,7 +5,7 @@
 - name: area/docker
   color: "72ccf3"
   description: >-
-    Changes to the Dockerfile
+    Changes to the Dockerfile or entrypoint
 - name: area/docs
   color: "72ccf3"
   description: >-
@@ -18,7 +18,8 @@
   color: "72ccf3"
   description: >-
     Changes to Go code or modules
-# Renovate (tnwks-ops .github/renovate/labels.json5, plus renovate/go here)
+# Renovate (tnwks-ops .github/renovate/labels.json5, plus the language and
+# template labels from app-template's renovate/ presets)
 - name: renovate/container
   color: "ffc300"
 - name: renovate/github-action
@@ -27,6 +28,9 @@
   color: "ffc300"
 - name: renovate/go
   color: "ffc300"
+- name: renovate/template
+  color: "ffc300"
+  description: "app-template update (copier update)"
 # Semantic Type
 - name: type/patch
   color: "FFEC19"

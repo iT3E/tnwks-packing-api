@@ -1,17 +1,18 @@
 ---
 name: "Release"
 
-# Cuts a release from the Changie fragments a merged PR added, like
-# tnwks-ops: batch them into .changes/<version>.md and CHANGELOG.md, commit,
-# tag, publish a GitHub Release, then build and push the image for the tag
-# (build.yaml). Runs when a push to main touches .changes/unreleased/, and on
-# demand to override the bump.
+# Managed by Copier from https://github.com/iT3E/app-template (see
+# .copier-answers.yml). The logic is in the reusable workflow it calls;
+# change that in the template, and a template release reaches this repo as
+# a `copier update` PR. The @<sha> pin is that release.
 #
-# Differences from tnwks-ops: this private repo on GitHub Free has no
-# rulesets, so GITHUB_TOKEN can push the release commit (no release app).
-# A tag pushed with GITHUB_TOKEN doesn't trigger workflows, so the last step
-# dispatches build.yaml on the tag. The release commit itself triggers
-# nothing either, so :main stays on the merge commit's image (same code).
+# Cuts a release from the Changie fragments a merged PR added: batch them
+# into .changes/<version>.md and CHANGELOG.md, commit, tag vX.Y.Z, publish a
+# GitHub Release, then dispatch build.yaml on the tag (a tag pushed
+# with GITHUB_TOKEN triggers nothing) so the tag's image is built. Runs when
+# a push to main touches .changes/unreleased/, and on demand to override the
+# bump. GitHub Free has no rulesets on private repos, so GITHUB_TOKEN can
+# push the release commit.
 on:
   push:
     branches: ["main"]
@@ -31,112 +32,15 @@ concurrency:
   group: release
   cancel-in-progress: false
 
-env:
-  # renovate: datasource=github-releases depName=miniscruff/changie
-  CHANGIE_VERSION: "v1.26.0"
-  # The first release, when no .changes/v*.md exists yet.
-  FIRST_VERSION: "v0.1.0"
-
 jobs:
   release:
-    name: "Release"
-    runs-on: ubuntu-latest
+    name: release
     permissions:
       # push the release commit and tag, create the GitHub Release
       contents: write
       # dispatch build.yaml on the tag
       actions: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
-      - name: Pending fragments
-        id: pending
-        run: |
-          if compgen -G ".changes/unreleased/*.yaml" > /dev/null; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No unreleased fragments; nothing to release."
-          fi
-
-      - name: Next version
-        id: next-auto
-        if: steps.pending.outputs.found == 'true'
-        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
-        with:
-          version: ${{ env.CHANGIE_VERSION }}
-          args: next ${{ inputs.bump || 'auto' }}
-
-      - name: Resolve version
-        id: version
-        if: steps.pending.outputs.found == 'true'
-        env:
-          NEXT: ${{ steps.next-auto.outputs.output }}
-        run: |
-          if compgen -G ".changes/v*.md" > /dev/null; then
-            version="$NEXT"
-          else
-            version="$FIRST_VERSION"
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "Releasing $version"
-
-      - name: Batch
-        if: steps.pending.outputs.found == 'true'
-        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
-        with:
-          version: ${{ env.CHANGIE_VERSION }}
-          args: batch ${{ steps.version.outputs.version }}
-
-      - name: Merge into CHANGELOG.md
-        if: steps.pending.outputs.found == 'true'
-        uses: miniscruff/changie-action@3223cb29b92a0972dedc864ace3da01e04780ae4 # v3.0.1
-        with:
-          version: ${{ env.CHANGIE_VERSION }}
-          args: merge
-
-      - name: Commit, tag, push
-        if: steps.pending.outputs.found == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A .changes CHANGELOG.md
-          git commit -m "chore(release): ${VERSION}"
-          # main can move between checkout and push (another merge landing).
-          # The release commit only touches .changes/ and CHANGELOG.md, so
-          # rebase onto the new tip and retry; tag only what was pushed.
-          for attempt in 1 2 3 4 5; do
-            if git push origin HEAD:main; then
-              break
-            fi
-            if [ "$attempt" -eq 5 ]; then
-              echo "::error::main kept moving; giving up after $attempt attempts"
-              exit 1
-            fi
-            git fetch origin main
-            git rebase origin/main
-          done
-          git tag -a "${VERSION}" -m "${VERSION}"
-          git push origin "${VERSION}"
-
-      - name: GitHub Release
-        if: steps.pending.outputs.found == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "${VERSION}" --title "${VERSION}" \
-            --notes-file ".changes/${VERSION}.md" --verify-tag
-
-      - name: Build the image for the tag
-        if: steps.pending.outputs.found == 'true'
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run build.yaml --ref "${VERSION}"
-          echo "Dispatched build.yaml on ${VERSION}: pushes :${VERSION#v} and :sha-<short>" >> "$GITHUB_STEP_SUMMARY"
+    uses: iT3E/app-template/.github/workflows/release.yaml@2f371f27672ba1f0b9b301e1d82b68742dd223a8 # v0.1.0
+    with:
+      bump: ${{ inputs.bump || 'auto' }}
+      build-workflow: "build.yaml"
