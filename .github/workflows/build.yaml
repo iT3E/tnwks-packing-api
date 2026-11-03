@@ -1,10 +1,11 @@
 ---
 name: "Build"
 
-# Managed by Copier from https://github.com/iT3E/app-template (see
-# .copier-answers.yml). The logic is in the reusable workflow it calls;
-# change that in the template, and a template release reaches this repo as
-# a `copier update` PR. The @<sha> pin is that release.
+# Managed by Copier from https://github.com/iT3E/app-repo-template (see
+# .copier-answers.yml). The logic is in the reusable workflow it calls, from
+# https://github.com/iT3E/github-workflows. The template pins that release
+# (@<sha> # vX.Y.Z), and a template release moves it here as a
+# `copier update` PR.
 #
 # go: gofmt, go vet, golangci-lint (PRs, new issues only), go test -race.
 # image: Docker build on PRs; push :main and :sha-<short> from main;
@@ -29,7 +30,7 @@ jobs:
     name: go
     permissions:
       contents: read
-    uses: iT3E/app-template/.github/workflows/go.yaml@387b4fac423590f8c69f941daa1afe2eeb86a866 # v0.1.1
+    uses: iT3E/github-workflows/.github/workflows/go.yaml@45f64446efd0d5cd93e12c13fb594a3ab32dd0d2 # v1.0.0
 
   image:
     name: image
@@ -37,7 +38,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: iT3E/app-template/.github/workflows/image.yaml@387b4fac423590f8c69f941daa1afe2eeb86a866 # v0.1.1
+    uses: iT3E/github-workflows/.github/workflows/image.yaml@45f64446efd0d5cd93e12c13fb594a3ab32dd0d2 # v1.0.0
     with:
       push-main: true
       privacy-gate: tree
