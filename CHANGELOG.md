@@ -2,3 +2,9 @@
 
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
+
+## v0.1.0 - 2026-11-03
+
+### Changed
+
+* Repo setup follows the tnwks-ops app-repo standard: lint and test in CI, Renovate, pre-commit hooks, Changie releases (vX.Y.Z tags build :X.Y.Z), labels, secret and privacy scanning. Base images pinned by digest. No behaviour change (gofmt only re-spaced main.go).

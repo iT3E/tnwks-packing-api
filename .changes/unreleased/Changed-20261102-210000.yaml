@@ -1,3 +1,0 @@
-kind: Changed
-body: "Repo setup follows the tnwks-ops app-repo standard: lint and test in CI, Renovate, pre-commit hooks, Changie releases (vX.Y.Z tags build :X.Y.Z), labels, secret and privacy scanning. Base images pinned by digest. No behaviour change (gofmt only re-spaced main.go)."
-time: 2026-11-02T21:00:00-08:00
