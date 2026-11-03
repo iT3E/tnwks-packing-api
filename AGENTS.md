@@ -1,0 +1,56 @@
+# AGENTS.md
+
+How to work in this repo. It follows the app-repo standard in tnwks-ops
+(`docs/development/app-repos.md`); tnwks-ops is the reference for anything
+not covered here.
+
+## What this is
+
+A small Go service (stdlib `net/http`, `pgx/v5`, Postgres). CI builds the
+image `ghcr.io/it3e/tnwks-packing-api`, which is public. tnwks-ops deploys
+`:main` from `kubernetes/apps/production/packing-api/`; the manifests,
+secrets and database live there, not here.
+
+## Change workflow
+
+- Every change goes through a PR, squash-merged. Never push to `main`.
+  GitHub Free has no rulesets on private repos, so nothing enforces this
+  except you: merge with `gh-merge-safe.sh <pr> iT3E/tnwks-packing-api`,
+  which refuses unless every check passed. Renovate merges its own PRs only
+  when every check is green (`ignoreTests: false`).
+- Install the hooks once per clone: `task precommit:init`.
+- Add a Changie fragment (`changie new`, under `.changes/unreleased/`) or
+  label the PR `skip-changelog` (docs, CI-only, chores). Merging fragments
+  cuts a release: `release.yaml` tags `vX.Y.Z` and builds `:X.Y.Z`. Kinds:
+  Fixed/Security are a patch, Added/Changed/Deprecated/Removed a minor,
+  Breaking a major.
+- Image tags: `:main` and `:sha-<short>` on every merge, `:<version>` and
+  `:sha-<short>` on a release tag. tnwks-ops pins `:main`, so don't rename
+  or drop tags without changing tnwks-ops first.
+- Checks: `build.yaml` (gofmt, go vet, golangci-lint on new issues, `go test
+  -race`, Docker build), `privacy`, `betterleaks`, `changelog`, `actionlint`
+  (workflow changes only), and the labeler. Locally: `task test`,
+  `task lint`.
+
+## Privacy
+
+The image is public, and the same rules as tnwks-ops apply here: no family
+names (first names, nicknames, surname), personal email addresses, schools,
+ages, addresses or anything else that says who is who. That covers files,
+paths, commit messages, your git identity, PR and issue titles and bodies,
+comments and reviews.
+
+- `bin/privacy-check` checks the tnwks-ops denylist. CI reads it from the
+  `PRIVACY_TERMS` secret (`task privacy:sync` refreshes it); locally it
+  reads `$PRIVACY_TERMS` or a tnwks-ops checkout at `../tnwks-ops`.
+- Before posting a PR body, comment or review, write it to a file, run
+  `bin/privacy-check --text < file`, and post with `--body-file`.
+- Exceptions (`.github/privacy-allow`, `privacy:allow` on a line) are the
+  owner's call. Don't add one to get a PR through.
+- Never put a credential in a file or doc. Secrets are SOPS Secrets in
+  tnwks-ops and reach the service as env vars.
+
+## Writing
+
+Plain prose, short sentences. No emdashes in new prose (use a comma, colon
+or parentheses). No AI-attribution trailers in commits.

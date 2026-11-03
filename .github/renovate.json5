@@ -1,0 +1,144 @@
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  // The app-repo standard (tnwks-ops docs/development/app-repos.md). Same
+  // base as tnwks-ops' own .github/renovate.json5, and the commit message,
+  // label and semantic-commit presets are shared from there. tnwks-ops'
+  // autoMerge.json5 and groups.json5 are about its own paths and packages
+  // (Kubernetes, Flux, Talos), so the automerge tiers for this repo are
+  // below instead.
+  extends: [
+    "config:best-practices",
+    "docker:enableMajor",
+    ":disableRateLimiting",
+    ":dependencyDashboard",
+    ":semanticCommits",
+    ":enablePreCommit",
+    "github>iT3E/tnwks-ops//.github/renovate/commitMessage.json5",
+    "github>iT3E/tnwks-ops//.github/renovate/labels.json5",
+    "github>iT3E/tnwks-ops//.github/renovate/semanticCommits.json5",
+    "helpers:pinGitHubActionDigests",
+  ],
+  // Unlike tnwks-ops, docker:pinDigests stays on: the Dockerfile's base
+  // images are pinned to digests and Renovate keeps them current. gomod has
+  // no lock file maintenance.
+  ignorePresets: [":maintainLockFilesWeekly"],
+  // Automerge through a PR so CI runs, and only when every status check is
+  // green. GitHub Free has no auto-merge on private repos, so Renovate merges
+  // it itself (platformAutomerge off).
+  automergeType: "pr",
+  platformAutomerge: false,
+  automergeStrategy: "squash",
+  ignoreTests: false,
+  dependencyDashboard: true,
+  dependencyDashboardTitle: "Renovate Dashboard 🤖",
+  suppressNotifications: ["prIgnoreNotification"],
+  rebaseWhen: "conflicted",
+  // Weekly, not daily like tnwks-ops: Actions minutes on a private repo are
+  // metered. Security updates ignore the schedule.
+  schedule: ["before 7am on monday"],
+  prHourlyLimit: 4,
+  prConcurrentLimit: 10,
+  postUpdateOptions: ["gomodTidy", "gomodUpdateImportPaths"],
+  "pre-commit": {
+    enabled: true,
+  },
+  customManagers: [
+    {
+      customType: "regex",
+      description: "Process generic # renovate: datasource=… depName=… version comments",
+      managerFilePatterns: ["/\\.github/workflows/.+\\.ya?ml$/", "/^Taskfile\\.ya?ml$/"],
+      matchStrings: [
+        "datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)( registryUrl=(?<registryUrl>\\S+))?\\n.*?[\"']?(?<currentValue>[^\"'\\s]+)[\"']?\\n",
+      ],
+      datasourceTemplate: "{{#if datasource}}{{{datasource}}}{{else}}github-releases{{/if}}",
+    },
+  ],
+  packageRules: [
+    // ------------------------------------------------------- labels, commits
+    // labels.json5 and semanticCommits.json5 have no Go rules.
+    {
+      matchDatasources: ["go", "golang-version"],
+      addLabels: ["renovate/go"],
+    },
+    {
+      matchDatasources: ["go", "golang-version"],
+      matchUpdateTypes: ["major"],
+      commitMessagePrefix: "feat(go)!: ",
+    },
+    {
+      matchDatasources: ["go", "golang-version"],
+      matchUpdateTypes: ["minor"],
+      semanticCommitType: "feat",
+      semanticCommitScope: "go",
+    },
+    {
+      matchDatasources: ["go", "golang-version"],
+      matchUpdateTypes: ["patch", "digest"],
+      semanticCommitType: "fix",
+      semanticCommitScope: "go",
+    },
+    {
+      // The go directive in go.mod and the golang build image move together;
+      // CI's setup-go reads the version from go.mod.
+      description: "Go toolchain: go.mod's go directive and the golang build image",
+      groupName: "Go toolchain",
+      matchDepNames: ["go", "golang"],
+    },
+    // ------------------------------------------------------------- automerge
+    // Same tiers as tnwks-ops' autoMerge.json5, applied to this repo's
+    // managers. Later rules win, so the review rules at the bottom override.
+    {
+      description: "Go modules and base images: patch and digest",
+      matchManagers: ["gomod", "dockerfile"],
+      matchUpdateTypes: ["patch", "digest"],
+      automerge: true,
+    },
+    {
+      // 0.x minors can break at any time (zer0ver), so they stay manual.
+      description: "Go modules and base images: minor, outside 0.x",
+      matchManagers: ["gomod", "dockerfile"],
+      matchUpdateTypes: ["minor"],
+      matchCurrentVersion: "!/^v?0\\./",
+      automerge: true,
+    },
+    {
+      description: "GitHub Actions: minor, patch and digest, 3 days after release",
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["minor", "patch", "digest"],
+      minimumReleaseAge: "3 days",
+      automerge: true,
+    },
+    {
+      description: "GitHub's own actions/*: no wait",
+      matchManagers: ["github-actions"],
+      matchPackageNames: ["/^actions\\//"],
+      matchUpdateTypes: ["minor", "patch", "digest"],
+      minimumReleaseAge: null,
+      automerge: true,
+    },
+    {
+      description: "CI tools pinned in workflows and the Taskfile (# renovate: comments): minor and patch",
+      matchManagers: ["custom.regex"],
+      matchUpdateTypes: ["minor", "patch"],
+      automerge: true,
+    },
+    {
+      description: "pre-commit hooks: minor, patch and digest",
+      matchManagers: ["pre-commit"],
+      matchUpdateTypes: ["minor", "patch", "digest"],
+      automerge: true,
+    },
+    // ---------------------------------------------------------------- review
+    {
+      description: "Majors: always reviewed",
+      matchUpdateTypes: ["major"],
+      automerge: false,
+    },
+    {
+      description: "0.x minors: always reviewed",
+      matchUpdateTypes: ["minor"],
+      matchCurrentVersion: "/^v?0\\./",
+      automerge: false,
+    },
+  ],
+}

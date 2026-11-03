@@ -138,9 +138,9 @@ func (rs *resource) register(mux *http.ServeMux) {
 
 	// Sections. The exact /categories and /categories/reorder paths beat the
 	// /categories/ prefix, which in turn beats the bare /{base}/ item route.
-	mux.HandleFunc(rs.path+"/categories", rs.handleCategories)               // GET? no — POST (create)
-	mux.HandleFunc(rs.path+"/categories/reorder", rs.handleCategoryReorder)  // POST: persist section order
-	mux.HandleFunc(rs.path+"/categories/", rs.handleCategoryByID)            // PATCH, DELETE on /categories/{id}
+	mux.HandleFunc(rs.path+"/categories", rs.handleCategories)              // GET? no — POST (create)
+	mux.HandleFunc(rs.path+"/categories/reorder", rs.handleCategoryReorder) // POST: persist section order
+	mux.HandleFunc(rs.path+"/categories/", rs.handleCategoryByID)           // PATCH, DELETE on /categories/{id}
 
 	mux.HandleFunc(rs.path+"/", rs.handleItemByID) // PATCH, DELETE on /{base}/{id}
 }

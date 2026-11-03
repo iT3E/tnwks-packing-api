@@ -1,0 +1,32 @@
+---
+name: "Meta Sync labels"
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["main"]
+    paths: [".github/labels.yaml"]
+
+permissions: {}
+
+jobs:
+  labels:
+    name: Sync Labels
+    runs-on: ubuntu-latest
+    # Creating, editing and deleting labels needs issues: write; the default
+    # read-only token failed every sync with a 403.
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sync Labels
+        uses: EndBug/label-sync@52074158190acb45f3077f9099fea818aa43f97a # v2.3.3
+        with:
+          config-file: .github/labels.yaml
+          token: "${{ secrets.GITHUB_TOKEN }}"
+          delete-other-labels: true
