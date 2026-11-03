@@ -2,7 +2,7 @@
 name: "Build"
 
 # PRs: lint, test, and a Docker build without push.
-# Push to main: the same, then push ghcr.io/it3e/tnwks-packing-api:main and
+# Push to main: the same, then push ghcr.io/it3e/<this repo>:main and
 # :sha-<short>. tnwks-ops deploys :main (imagePullPolicy Always), so every
 # merge ships on the next pod restart.
 # v* tag (release.yaml creates it and dispatches this workflow on it, since
@@ -24,7 +24,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/it3e/tnwks-packing-api
+  # metadata-action lowercases it: ghcr.io/it3e/<this repo>.
+  IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
   lint:

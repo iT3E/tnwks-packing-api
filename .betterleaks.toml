@@ -1,7 +1,7 @@
 # betterleaks config, same as tnwks-ops' .betterleaks.toml. Extends the
 # upstream default rules.
 # Run locally: task precommit:run   (or: betterleaks git --staged)
-title = "tnwks-packing-api"
+title = "app repo"
 
 [extend]
 useDefault = true
