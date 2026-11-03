@@ -4,7 +4,7 @@
   // template release this repo is on; a template update moves the pin.
   // Repo-only rules go below the extends; copier update keeps them.
   extends: [
-    "github>iT3E/app-template//renovate/default.json5#v0.1.0",
-    "github>iT3E/app-template//renovate/go.json5#v0.1.0",
+    "github>iT3E/app-template//renovate/default.json5#v0.1.1",
+    "github>iT3E/app-template//renovate/go.json5#v0.1.1",
   ],
 }
