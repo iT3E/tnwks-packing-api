@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.2.2 - 2026-11-09
+
+### Fixed
+
+* Dependency updates: feat(container): update image golang to v1.27 (#15)
+
 ## v0.2.1 - 2026-11-03
 
 ### Fixed
