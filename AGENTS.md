@@ -37,6 +37,12 @@ secrets and database live there, not here.
   -race`, the Docker build), `privacy`, `betterleaks`, `changelog`,
   `actionlint` (workflow changes only), and the labeler. Locally: `task test`,
   `task lint`.
+- The jobs run on the repo's self-hosted runner (`runs-on: tnwks-packing-api`,
+  a runner scale set in tnwks-ops with no Docker), except the image job,
+  which needs Docker and stays on GitHub-hosted runners. The repository
+  variables `CI_RUNNER` and `CI_IMAGE_RUNNER` override the two choices
+  (`CI_RUNNER=ubuntu-latest` sends the jobs back). This is a local edit of
+  the template's callers, until the template has a runner choice.
 - The workflows are thin callers of the reusable workflows in
   iT3E/github-workflows, pinned by the template, and the files listed in
   app-repo-template's README are managed by Copier. Change them there; a
