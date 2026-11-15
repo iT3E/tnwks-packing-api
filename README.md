@@ -1,8 +1,8 @@
 # tnwks-packing-api
 
-Tiny Go service that backs the **editable, multi-user lists** on the Van Trip
-page of the sites platform (`sites.tnwks.us/van-trip-colorado-2026/`): the
-**packing list** and the **to-do (action items) list**.
+Tiny Go service that backs the **editable, multi-user lists** on a trip page
+of the sites platform: the **packing list** and the **to-do (action items)
+list**.
 
 The trip site is an otherwise-static Angular SPA. These two lists are its
 shared, mutable state, so they need a server and a real store — this is that
@@ -14,17 +14,17 @@ tables, exposed under `/items*` and `/todos*`.
 
 This service does **no** authentication of its own. It is only ever reached
 through the cluster ingress, which gates its path
-(`/van-trip-colorado-2026/api/*`) behind oauth2-proxy — the same Cognito session
-that gates the private `budget.json`. By the time a request reaches the service
+(`/<project>/api/*`) behind oauth2-proxy, the same session as the rest of the
+trip page. By the time a request reaches the service
 it is already authenticated. The service reads the `X-Auth-Request-Email` header
 oauth2-proxy injects only to stamp *who* last changed an item.
 
 Because the API is served same-origin under the project's path, the browser's
-existing `.tnwks.us` session cookie is sent automatically — no CORS, no tokens.
+existing session cookie is sent automatically: no CORS, no tokens.
 
 ## API
 
-The ingress strips the `/van-trip-colorado-2026/api` prefix, so the service sees
+The ingress strips the `/<project>/api` prefix, so the service sees
 bare paths:
 
 The packing list and the to-do list share an identical surface — `/items*` for
@@ -71,10 +71,10 @@ client reconciles in one round trip (like `/{base}/reorder`).
 
 Four tables, auto-migrated on startup: `packing_items` + `todo_items` and their
 `*_categories` siblings. On a genuinely empty item table the service seeds the
-initial list from `seed.go` (`packingSeed` and `todoSeed`, lifted from the
-Obsidian vault notes — the packing list minus its "To Purchase Before Trip"
-section, and the action-items list with its "✅ Done" section pre-checked). The
-seed runs once. On every startup `ensureCategories` idempotently backfills a
+initial list from `seed.go` (`packingSeed` and `todoSeed`: short, neutral
+example lists for a generic trip, with the to-do list's "✅ Done" section
+pre-checked). The seed runs once, on a table with no rows at all (soft-deleted
+rows count), so it never touches a list that is in use. On every startup `ensureCategories` idempotently backfills a
 section row for any distinct live item category that lacks one, so the seeded
 sections become real, editable rows on first rollout.
 
