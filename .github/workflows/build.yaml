@@ -30,7 +30,7 @@ jobs:
     name: go
     permissions:
       contents: read
-    uses: iT3E/github-workflows/.github/workflows/go.yaml@4c7c994702dfbfc065b208c8907643a81f1acddc # v1.11.2
+    uses: iT3E/github-workflows/.github/workflows/go.yaml@774bf24a4b3e9eaf7ec408ce332fbd267dc6d223 # v1.11.3
 
   image:
     name: image
@@ -38,7 +38,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: iT3E/github-workflows/.github/workflows/image.yaml@4c7c994702dfbfc065b208c8907643a81f1acddc # v1.11.2
+    uses: iT3E/github-workflows/.github/workflows/image.yaml@774bf24a4b3e9eaf7ec408ce332fbd267dc6d223 # v1.11.3
     with:
       push-main: true
       privacy-gate: tree
