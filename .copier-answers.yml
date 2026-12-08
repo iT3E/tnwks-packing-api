@@ -1,5 +1,5 @@
 # Changes here will be overwritten by Copier; NEVER EDIT MANUALLY
-_commit: v0.13.1
+_commit: v0.16.1
 _src_path: https://github.com/iT3E/app-repo-template.git
 extra_test_command: ''
 go_version: go.mod
@@ -8,3 +8,4 @@ image_name: ''
 image_push_main: true
 image_test_command: ''
 language: go
+privacy_environment: false
