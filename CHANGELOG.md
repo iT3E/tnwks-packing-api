@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.2.3 - 2026-12-09
+
+### Fixed
+
+* Dependency updates: chore(container): update image golang to cf2fc05 (#20)
+
 ## v0.2.2 - 2026-11-09
 
 ### Fixed
