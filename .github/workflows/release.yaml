@@ -52,11 +52,19 @@ jobs:
       contents: write
       # dispatch build.yaml on the tag
       actions: write
-    uses: iT3E/github-workflows/.github/workflows/release.yaml@edf53719afce427ef6b6d8793d728ac725856d68 # v1.16.1
+    uses: iT3E/github-workflows/.github/workflows/release.yaml@28531c83667d6844384a9f50b4d75d948e7c0b67 # v1.17.4
     with:
       bump: ${{ inputs.bump || 'auto' }}
       build-workflow: "build.yaml"
       auto-fragment: "Dependency updates"
       app-client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+      # The release job takes RELEASE_APP_PRIVATE_KEY from the environment
+      # release, which deploys from main only (the GitHub Terraform root of
+      # tnwks-ops), never from a repository secret that a workflow of any
+      # branch could read. No app-client-id: no key, no environment.
+      environment: ${{ vars.RELEASE_APP_CLIENT_ID && 'release' || '' }}
     secrets:
+      # Passed by name all the same: GitHub hands a reusable workflow an
+      # environment secret only when the caller passes it, and the job that
+      # names release then gets the environment's value.
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
