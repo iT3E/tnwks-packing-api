@@ -3,6 +3,12 @@
 Notable changes to this repository, newest first. Each PR adds a Changie
 fragment under `.changes/unreleased/`; merging to `main` releases them.
 
+## v0.2.7 - 2026-12-28
+
+### Fixed
+
+* Dependency updates: fix(go): update module github.com/jackc/pgx/v5 to v5.14.1 (#36)
+
 ## v0.2.6 - 2026-12-25
 
 ### Fixed
