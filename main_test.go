@@ -24,8 +24,8 @@ func TestURLStringNoPassword(t *testing.T) {
 
 func TestUserEmail(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/items", nil)
-	r.Header.Set("X-Auth-Request-Email", "planner@tnwks.us")
-	if got := userEmail(r); got != "planner@tnwks.us" {
+	r.Header.Set("X-Auth-Request-Email", "planner@example.com")
+	if got := userEmail(r); got != "planner@example.com" {
 		t.Fatalf("userEmail = %q", got)
 	}
 }
@@ -57,21 +57,21 @@ func TestPackingSeedNonEmpty(t *testing.T) {
 			t.Errorf("category with empty name")
 		}
 	}
-	if total := seedTotal(packingSeed); total < 50 {
-		t.Fatalf("expected the full packing list (>=50 items), got %d", total)
+	if total := seedTotal(packingSeed); total < 10 {
+		t.Fatalf("expected the example packing list (>=10 items), got %d", total)
 	}
 }
 
-// TestTodoSeedNonEmpty guards the action-items seed and checks the "Done"
-// section is transcribed pre-checked.
+// TestTodoSeedNonEmpty guards the to-do seed and checks that its "Done"
+// section is seeded pre-checked.
 func TestTodoSeedNonEmpty(t *testing.T) {
 	for _, c := range todoSeed {
 		if c.Category == "" {
 			t.Errorf("category with empty name")
 		}
 	}
-	if total := seedTotal(todoSeed); total < 20 {
-		t.Fatalf("expected the full to-do list (>=20 items), got %d", total)
+	if total := seedTotal(todoSeed); total < 5 {
+		t.Fatalf("expected the example to-do list (>=5 items), got %d", total)
 	}
 	checked := 0
 	for _, c := range todoSeed {

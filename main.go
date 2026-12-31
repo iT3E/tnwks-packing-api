@@ -1,5 +1,5 @@
-// Command tnwks-packing-api is the tiny write-backend for the Van Trip site on
-// the sites platform (sites.tnwks.us/van-trip-colorado-2026/).
+// Command tnwks-packing-api is the tiny write-backend for a trip page on the
+// sites platform.
 //
 // The frontend is an otherwise-static Angular SPA; two pieces of shared, mutable,
 // multi-user state need a server + a real store: the packing list and the to-do
@@ -8,8 +8,8 @@
 // {@link resource} over two Postgres tables, exposed under /items* and /todos*.
 //
 // Auth is NOT handled here. The service is only ever reached through the
-// cluster ingress, which gates the path behind oauth2-proxy (the same Cognito
-// session that gates the private budget.json). By the time a request lands here
+// cluster ingress, which gates the path behind oauth2-proxy (the same session
+// as the rest of the trip page). By the time a request lands here
 // it is already authenticated; we read the X-Auth-Request-Email header that
 // oauth2-proxy injects purely to stamp "who last touched this".
 package main
@@ -110,7 +110,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.handleHealthz)
-	// The ingress strips the /van-trip-colorado-2026/api prefix, so the service
+	// The ingress strips the /<project>/api prefix, so the service
 	// sees bare paths. Each resource registers its own /{base}, /{base}/reorder,
 	// and /{base}/{id} routes.
 	for _, rs := range resources {
@@ -306,7 +306,7 @@ func (rs *resource) handleItemByID(w http.ResponseWriter, r *http.Request) {
 // listAll returns every live item and every live section, both ordered by
 // (position). The client groups items under sections by name for display. This
 // endpoint also doubles as the frontend's auth probe (a 200 here is the "you're
-// signed in" signal, exactly like budget.json). Every mutating handler ends by
+// signed in" signal). Every mutating handler ends by
 // calling this so the client reconciles the whole list in one round trip.
 func (rs *resource) listAll(w http.ResponseWriter, r *http.Request) {
 	items, err := rs.queryItems(r.Context())

@@ -1,0 +1,3 @@
+kind: Security
+body: The seed lists are now short, neutral example data in place of the earlier example data. The seed loads only into an empty table, so an existing list does not change.
+time: 2026-11-14T17:14:19.740789509-08:00
